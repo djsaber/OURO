@@ -79,7 +79,7 @@ async def test_registered_driver_configuration_skill_and_compaction(tmp_path):
         engine.settings.update({"compaction": {"strategy_id": "review-notes"}})
         await install(engine, "review-driver")
         host = engine.plugins.host
-        host.install(EXAMPLES / "configuration-playground", "guide")
+        await host.install(EXAMPLES / "configuration-playground", "guide")
         config = {"mode": "basic", "label": "Local guide"}
         await host.configure(
             "guide",
@@ -201,7 +201,7 @@ async def test_release_multiple_activations_targets_only_owned_user_wait(tmp_pat
     script = Script([call("AskBeta"), ProviderStreamEvent("done")])
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         host = engine.plugins.host
-        host.install(plugin, "modes")
+        await host.install(plugin, "modes")
         await host.configure("modes", enabled=True)
         sid = await session(engine, "Enter a value.")
         await engine.plugins.command(sid, "begin")

@@ -49,7 +49,7 @@ async def test_install_applies_nested_defaults_and_activation_checks_missing_val
     )
     async with build_engine(tmp_path / "home") as engine:
         host = engine.plugins.host
-        host.install(path, "sample")
+        await host.install(path, "sample")
         before = host.configuration("sample")
         assert (
             not before["enabled"] and before["values"] == {"group": {"n": 4}} and before["issues"]
@@ -79,7 +79,7 @@ def register(ctx):
     )
     async with build_engine(tmp_path / "home") as engine:
         host = engine.plugins.host
-        host.install(path, "sample")
+        await host.install(path, "sample")
         offered = {"groups": [{"enabled": True}]}
         await host.configure("sample", enabled=True, config=offered)
         offered["groups"][0]["enabled"] = False

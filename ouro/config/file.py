@@ -12,6 +12,7 @@ from ouro.kernel.errors import ConfigError, PersistenceError
 from ouro.local.home import resolve_home
 from ouro.local.io import read_text_atomic, write_text_atomic
 from ouro.local.locks import FileMutationLock
+from ouro.local.permissions import restrict_to_user
 
 DOMAIN_CONFIG_FILES = {
     "providers": "providers.json",
@@ -102,7 +103,13 @@ class JsonConfigFile:
         except (TypeError, ValueError) as exc:
             raise ConfigError(f"could not serialize config file {self.path}: {exc}") from exc
         try:
-            write_text_atomic(self.path, text + "\n")
+            write_text_atomic(
+                self.path,
+                text + "\n",
+                protect=restrict_to_user
+                if self.path.name in {"providers.json", "mcp.json"}
+                else None,
+            )
         except PersistenceError as exc:
             raise ConfigError(f"could not write config file {self.path}: {exc}") from exc
 

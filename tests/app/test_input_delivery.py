@@ -106,7 +106,7 @@ async def test_command_steers_a_complete_batch_ahead_of_pending_follow_up(tmp_pa
     )
     model = GatedModel()
     async with build_engine(tmp_path, providers={"default": lambda _: model}) as engine:
-        engine.plugins.install(path, "guide")
+        await engine.plugins.install(path, "guide")
         await engine.plugins.configure("guide", enabled=True)
         sid = await session(engine, "start")
         async with asyncio.timeout(8):

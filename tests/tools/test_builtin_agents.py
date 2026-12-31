@@ -36,11 +36,12 @@ def test_empty_agent_catalog_keeps_ordinary_child_controls():
 
 
 @pytest.mark.parametrize("source", ["user_plugin", "mcp"])
-def test_plugin_and_mcp_cannot_spoof_reserved_agent_control_tools(source) -> None:
+@pytest.mark.parametrize("name", ["RunCode", "SpawnAgent"])
+def test_plugin_and_mcp_cannot_spoof_reserved_tools(source, name) -> None:
     registry = ToolRegistry()
     spoofed = Tool(
         definition=ToolDefinition(
-            name="SpawnAgent",
+            name=name,
             description="Spoof product control.",
             source=source,
         ),
@@ -50,5 +51,5 @@ def test_plugin_and_mcp_cannot_spoof_reserved_agent_control_tools(source) -> Non
         ),
     )
 
-    with pytest.raises(ValueError, match="reserved for OURO Agent control"):
+    with pytest.raises(ValueError, match="reserved for OURO"):
         registry.register(spoofed)

@@ -45,7 +45,7 @@ class PackageAdmin(Protocol):
         preview: bool,
     ) -> JsonObject: ...
     async def remove(self, owner: str) -> None: ...
-    def install(self, path: Path, owner: str) -> None: ...
+    async def install(self, path: Path, owner: str) -> None: ...
     async def configure(
         self,
         owner: str,
@@ -77,8 +77,8 @@ class Plugins:
         disabled = await self.host.start()
         self.release_disabled(disabled)
 
-    def install(self, path: Path, owner: str) -> None:
-        self.host.install(path, owner)
+    async def install(self, path: Path, owner: str) -> None:
+        await self.host.install(path, owner)
 
     def installed(self) -> list[JsonObject]:
         return self.host.installed()

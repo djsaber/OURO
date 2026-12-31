@@ -6,7 +6,7 @@ import os
 from collections import deque
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from ouro.kernel.errors import ToolNotDispatched
 from ouro.kernel.redaction import redact_text
@@ -30,7 +30,6 @@ from ouro.mcp.models import (
 )
 from ouro.mcp.tool_adapter import adapt_mcp_tool, mcp_tool_for_registration, mcp_tool_result
 from ouro.tools import (
-    Tool,
     ToolExecutionContext,
     ToolInvocation,
     ToolRegistry,
@@ -306,31 +305,6 @@ class MCPManager:
         server_ids = list(self._servers)
         if server_ids:
             await asyncio.gather(*(self.stop(server_id) for server_id in server_ids))
-
-    def register_tools(
-        self,
-        *,
-        server_id: str,
-        tools: builtins.list[Tool],
-        registry: ToolRegistry,
-    ) -> builtins.list[str]:
-        """Publish the tool set provided by a configured MCP server."""
-
-        self.get(server_id)
-        adapted: builtins.list[Tool] = []
-        for tool in tools:
-            metadata = dict(tool.definition.metadata)
-            metadata["mcp_server_id"] = server_id
-            definition = replace(tool.definition, source="mcp", metadata=metadata)
-            adapted.append(
-                Tool(
-                    definition=definition,
-                    handler=tool.handler,
-                    resume_handler=tool.resume_handler,
-                )
-            )
-        registry.replace((), adapted)
-        return [tool.definition.name for tool in adapted]
 
     async def _run_server(self, server_id: str, runtime: _ServerRuntime) -> None:
         config = self.get(server_id).config

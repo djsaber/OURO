@@ -1,6 +1,5 @@
 import base64
 import json
-import os
 import re
 import tomllib
 from collections.abc import Callable
@@ -8,17 +7,18 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from shutil import copytree, ignore_patterns, rmtree
-from tempfile import NamedTemporaryFile, mkdtemp
+from tempfile import mkdtemp
 from typing import Any, TypedDict, cast
 
 from ouro.kernel.errors import ConfigError, ConflictError, MissingRecordError, PersistenceError
+from ouro.kernel.extensions import PLUGIN_OWNER
 from ouro.kernel.values import ConfigurationIssue, JsonObject, new_id
 
 from .sources import copy_configuration_values
 
 
 def validate_owner(owner: str) -> None:
-    if not re.fullmatch(r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*", owner):
+    if not PLUGIN_OWNER.fullmatch(owner):
         raise ValueError("Invalid plugin_id")
 
 
@@ -88,9 +88,11 @@ class PluginStore:
         home: Path,
         builtins: dict[str, Path],
         data_lock: Callable[[Path], AbstractContextManager],
-        restrict_file: Callable[[Path], None],
+        mutation: Callable[[Path], AbstractContextManager],
+        publish: Callable[[Path, dict[str, PackageSettings]], None],
     ) -> None:
-        self.restrict_file = restrict_file
+        self.mutation = mutation
+        self.publish = publish
         self.data_lock = data_lock
         self.root = home / "extensions"
         self.packages = self.root / "packages"
@@ -123,22 +125,23 @@ class PluginStore:
         return raw
 
     def recover_settings(self) -> tuple[JsonObject, ...]:
-        try:
-            self._settings()
-        except PluginStateFormatError:
-            backup = self.root / f"settings.invalid-{new_id()}.json"
-            self.index.rename(backup)
-            return (
-                {
-                    "code": "plugin_state_reset",
-                    "component": "plugins",
-                    "severity": "warning",
-                    "recoverable": True,
-                    "message": "Plugin state was unreadable and has been quarantined.",
-                    "suggested_action": f"Inspect {backup} and restore the intended settings.",
-                },
-            )
-        return ()
+        with self.mutation(self.index.with_suffix(".lock")):
+            try:
+                self._settings()
+            except PluginStateFormatError:
+                backup = self.root / f"settings.invalid-{new_id()}.json"
+                self.index.rename(backup)
+                return (
+                    {
+                        "code": "plugin_state_reset",
+                        "component": "plugins",
+                        "severity": "warning",
+                        "recoverable": True,
+                        "message": "Plugin state was unreadable and has been quarantined.",
+                        "suggested_action": f"Inspect {backup} and restore the intended settings.",
+                    },
+                )
+            return ()
 
     def _package(self, owner: str, row: PackageSettings | None) -> Package | None:
         path = self.builtins.get(owner)
@@ -229,7 +232,7 @@ class PluginStore:
         try:
             values, _ = self.validate(package, {}, {})
             package = replace(package, config=values)
-            self.save(package)
+            self.save(package, create=True)
         except BaseException:
             self.discard(package.path)
             raise
@@ -338,34 +341,23 @@ class PluginStore:
     def credential_slots(schema: JsonObject | None) -> dict[str, dict[str, Any]]:
         return cast(dict[str, dict[str, Any]], (schema or {}).get("x-ouro-credentials", {}))
 
-    def save(self, package: Package) -> None:
-        settings = self._settings()
-        settings[package.owner_id] = {
-            "credentials": package.credentials,
-            "directory": None if package.owner_id in self.builtins else package.path.name,
-            "enabled": package.enabled,
-            "config": package.config,
-        }
-        self._write(settings)
+    def save(self, package: Package, *, create: bool = False) -> None:
+        with self.mutation(self.index.with_suffix(".lock")):
+            settings = self._settings()
+            if create and (package.owner_id in settings or package.owner_id in self.builtins):
+                raise ConflictError(f"Plugin already installed: {package.owner_id}")
+            settings[package.owner_id] = {
+                "credentials": package.credentials,
+                "directory": None if package.owner_id in self.builtins else package.path.name,
+                "enabled": package.enabled,
+                "config": package.config,
+            }
+            self.publish(self.index, settings)
 
     def remove(self, package: Package) -> None:
-        if package.owner_id in self.builtins:
-            raise ValueError("Built-in plugins cannot be removed")
-        settings = self._settings()
-        del settings[package.owner_id]
-        self._write(settings)
-
-    def _write(self, settings: dict[str, PackageSettings]) -> None:
-        with NamedTemporaryFile("w", encoding="utf-8", dir=self.root, delete=False) as output:
-            temporary = Path(output.name)
-            try:
-                self.restrict_file(temporary)
-                json.dump(settings, output)
-            except BaseException:
-                output.close()
-                temporary.unlink(missing_ok=True)
-                raise
-        try:
-            os.replace(temporary, self.index)
-        finally:
-            temporary.unlink(missing_ok=True)
+        with self.mutation(self.index.with_suffix(".lock")):
+            if package.owner_id in self.builtins:
+                raise ValueError("Built-in plugins cannot be removed")
+            settings = self._settings()
+            del settings[package.owner_id]
+            self.publish(self.index, settings)

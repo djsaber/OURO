@@ -5,29 +5,15 @@ from dataclasses import dataclass
 
 from ouro.config.permissions import PermissionConfig
 from ouro.config.runtime import RuntimeSettingsResolver
-from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES, SESSION_TOOLS, host_tool_identity
+from ouro.kernel.host_tools import (
+    host_tool_identity,
+)
 from ouro.kernel.permissions import AuthorizationRequirement, ToolPolicyEntry
-from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import ToolDefinition
 from ouro.mcp.models import MCPServerConfig
 from ouro.mcp.runtime import MCPRuntimeResource
 from ouro.mcp.tool_adapter import configured_tool_name
-from ouro.tools.registry import ToolRegistry
-
-
-def canonical_tool_identity(name: str) -> str:
-    """Only registered host tools have an unqualified configuration shorthand."""
-    if "/" in name or ":" in name:
-        return name
-    if (
-        name in AGENT_CONTROL_TOOL_NAMES
-        or name in SESSION_TOOLS
-        or name == RUN_CODE_TOOL_NAME
-        or name in ToolRegistry.with_builtins().names()
-    ):
-        return host_tool_identity(name)
-    return name
 
 
 def policy_entry(

@@ -22,7 +22,7 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "plugins"
 
 async def install(engine, name):
     host = engine.plugins.host
-    host.install(EXAMPLES / name, name)
+    await host.install(EXAMPLES / name, name)
     await host.configure(name, enabled=True)
 
 
@@ -46,7 +46,7 @@ def reply(text):
 async def test_goal_command_owns_start_batch_and_measured_budget(tmp_path):
     async with build_engine(tmp_path) as engine:
         await install(engine, "faux-provider")
-        session = engine.sessions.create(SessionMeta(model_route="faux"), SessionUiMeta())
+        session = engine.sessions.create(SessionMeta(model_route="demo"), SessionUiMeta())
         sid = session.meta.session_id
         command = engine.plugins.command
         await command(sid, "goal", "--token-budget 5 Finish the tests")
@@ -246,7 +246,7 @@ async def test_service_drains_after_snapshot_and_duplicate_catalog_rolls_back(tm
     )
     async with build_engine(tmp_path) as engine:
         host = engine.plugins.host
-        host.install(path, "service")
+        await host.install(path, "service")
         await host.configure("service", enabled=True)
         data = tmp_path / "extensions" / "data" / "service"
         assert (data / "started").exists()
@@ -257,7 +257,7 @@ async def test_service_drains_after_snapshot_and_duplicate_catalog_rolls_back(tm
         await asyncio.sleep(0)
         assert (data / "closed").exists()
         await install(engine, "inprocess-command")
-        host.install(EXAMPLES / "inprocess-command", "duplicate")
+        await host.install(EXAMPLES / "inprocess-command", "duplicate")
         with pytest.raises(ValueError, match="duplicate"):
             await host.configure("duplicate", enabled=True)
         assert not next(p["enabled"] for p in host.installed() if p["name"] == "duplicate")
@@ -277,8 +277,8 @@ async def test_mcp_stdio_capability(tmp_path):
     )
     provider = Script()
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.host.install(source, "remote")
-        await engine.plugins.host.configure("remote", enabled=True)
+        await engine.plugins.host.install(source, "acme.tools")
+        await engine.plugins.host.configure("acme.tools", enabled=True)
         with closing(engine.snapshot()) as snapshot:
             matches = [name for name in snapshot.tools if "echo" in name.lower()]
             assert matches and all(snapshot.tool_runtime(name) for name in matches)
@@ -302,7 +302,7 @@ async def test_mcp_stdio_capability(tmp_path):
             m for m in engine.sessions.query.list_messages(sid).messages if m.role == "tool_result"
         )
         assert "engine request" in str(result.content) and not result.content[0]["is_error"]
-        await engine.plugins.host.configure("remote", enabled=False)
+        await engine.plugins.host.configure("acme.tools", enabled=False)
         with closing(engine.snapshot()) as updated:
             assert name not in updated.tools
 

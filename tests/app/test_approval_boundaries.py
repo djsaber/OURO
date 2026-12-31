@@ -127,7 +127,7 @@ def register(ctx):
         assert engine.sessions.get(sid).meta.approval_mode == "ask"
         assert engine.sessions.get(sid).meta.unattended is True
 
-        engine.plugins.install(cont_pkg, "generic_cont")
+        await engine.plugins.install(cont_pkg, "generic_cont")
         await engine.plugins.configure("generic_cont", enabled=True)
         engine.sessions.update_meta(sid, {"approval_mode": "full_auto", "unattended": False})
 
@@ -1470,7 +1470,7 @@ def register(ctx):
         reply("unscoped done"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "resumable_scope")
+        await engine.plugins.install(pkg, "resumable_scope")
         await engine.plugins.configure("resumable_scope", enabled=True)
 
         # Case 1: Built-in rules allows FileScope(True, ("x",)) -> Question -> resumes cleanly.
@@ -1571,7 +1571,7 @@ def register(ctx):
         reply("edit handled"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "scope_drift_human")
+        await engine.plugins.install(pkg, "scope_drift_human")
         await engine.plugins.configure("scope_drift_human", enabled=True)
 
         sid = await session(engine, "Human drift.", workspace=str(ws_a), approval_mode="ask")
@@ -1717,7 +1717,7 @@ def register(ctx):
         reply("ptc handled"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "secret_rev")
+        await engine.plugins.install(pkg, "secret_rev")
         await engine.plugins.configure("secret_rev", enabled=True)
 
         # Native unattended receipt

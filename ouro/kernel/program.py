@@ -11,14 +11,13 @@ from ouro.kernel.run import RunCheckpoint
 from ouro.kernel.tool import ToolAuthority
 
 from .errors import ConflictError
+from .host_tools import RUN_CODE_TOOL_NAME
 from .message import ResourceRef
 from .ports.tools import ToolRequest
 from .redaction import redact_text
 from .submission import Submission, interrupted_call
 from .tool import ToolBatchView, ToolCallRecord, ToolDefinition, ToolOutcomeRecord, same_json
 from .values import Json, JsonObject, new_id
-
-RUN_CODE_TOOL_NAME = "RunCode"
 
 
 class ProgramError(ValueError):

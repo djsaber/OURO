@@ -682,7 +682,7 @@ def register(ctx):
     )
     script = Script(request('call("StartStep", {})\nreturn call("FinishStep", {})["content"]'))
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        engine.plugins.install(plugin, "steps")
+        await engine.plugins.install(plugin, "steps")
         await engine.plugins.configure("steps", enabled=True)
         sid = await session(engine, "run", workspace=str(tmp_path))
         run = await engine.runs.serve_one()
@@ -730,7 +730,7 @@ def register(ctx):
     )
     script = Script(first, reply())
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        engine.plugins.install(source, "steps")
+        await engine.plugins.install(source, "steps")
         await engine.plugins.configure("steps", enabled=True)
         sid = await session(engine, "run", workspace=str(tmp_path), approval_mode="full_auto")
         run = await engine.serve_one()

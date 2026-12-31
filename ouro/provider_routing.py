@@ -232,7 +232,11 @@ class ConfiguredProviders:
     def resolve(
         self, route: str, extensions: Mapping[str, ModelProviderBuilder]
     ) -> ModelProviderFactory:
-        if direct := extensions.get(route):
+        if (
+            route != "default"
+            and (direct := extensions.get(route))
+            and (is_plugin_protocol(route) or self.endpoints.get_provider(route) is None)
+        ):
             model = ModelMetadata(route, route)
             return lambda request: direct(_request_model(model, request), request)
         provider_id, _, endpoint_id = route.partition("/")

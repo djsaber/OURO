@@ -9,7 +9,7 @@ Run these commands from the repository root in a disposable home. Replace `<prov
 ```bash
 uv run --frozen ouro plugin install ./examples/plugins/faux-provider --home ./.ouro-dev
 uv run --frozen ouro plugin enable dev.ouro.examples.faux_provider --home ./.ouro-dev
-uv run --frozen ouro provider add "Plugin Faux" --type custom --protocol dev.ouro.examples.faux_provider/providers/faux --home ./.ouro-dev
+uv run --frozen ouro provider add "Plugin Faux" --type custom --protocol dev.ouro.examples.faux_provider/providers/demo --home ./.ouro-dev
 uv run --frozen ouro provider endpoint add <provider_id> --model faux --default --home ./.ouro-dev
 uv run --frozen ouro provider check <provider_id> --home ./.ouro-dev
 uv run --frozen ouro run --provider <provider_id> --home ./.ouro-dev "Hello"

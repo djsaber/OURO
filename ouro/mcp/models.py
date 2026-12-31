@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from datetime import datetime
+from hashlib import blake2s
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -25,9 +26,18 @@ MCPServerStatus = Literal[
 ]
 MCPDiagnosticLevel = Literal["debug", "info", "warning", "error"]
 
-ServerId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
+_SERVER_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+ServerId = Annotated[str, Field(pattern=_SERVER_ID)]
 _ENVIRONMENT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+
+def plugin_server_id(owner: str, name: str) -> str:
+    label = f"{owner}-{name}"
+    if re.fullmatch(_SERVER_ID, label):
+        return label
+    suffix = blake2s(f"{owner}/{name}".encode(), digest_size=8).hexdigest()
+    return f"{re.sub(r'[^A-Za-z0-9_-]', '-', label)[:47]}-{suffix}"
 
 
 class MCPServerConfig(OuroModel):

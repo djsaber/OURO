@@ -188,9 +188,15 @@ class SessionModeState:
             return
         if len({m.mode_id for m in self.modes}) != len(self.modes):
             raise ConflictError("duplicate active mode ID")
-        domains = [m.exclusive_domain for m in self.modes if m.exclusive_domain is not None]
-        if len(domains) != len(set(domains)):
-            raise ConflictError("exclusive mode domain is already active")
+        domains: dict[str, str] = {}
+        for mode in self.modes:
+            if (domain := mode.exclusive_domain) is not None:
+                if domain in domains:
+                    raise ConflictError(
+                        f"exclusive mode conflict: {domains[domain]} and {mode.mode_id} "
+                        "cannot be active together"
+                    )
+                domains[domain] = mode.mode_id
 
     def apply(self, mutations: tuple[ModeMutation, ...]) -> SessionModeState:
         active = {mode.mode_id: mode for mode in self.modes}

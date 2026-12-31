@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -22,7 +23,9 @@ def write_json_atomic(path: Path, value: object) -> None:
     write_text_atomic(path, json.dumps(value, ensure_ascii=False, indent=2, default=str) + "\n")
 
 
-def write_text_atomic(path: Path, text: str) -> None:
+def write_text_atomic(
+    path: Path, text: str, *, protect: Callable[[Path], None] | None = None
+) -> None:
     """Replace UTF-8 content exactly, including journal line boundaries."""
 
     temp_path: Path | None = None
@@ -36,6 +39,8 @@ def write_text_atomic(path: Path, text: str) -> None:
             delete=False,
         ) as tmp:
             temp_path = Path(tmp.name)
+            if protect:
+                protect(temp_path)
             tmp.write(text)
             tmp.flush()
             os.fsync(tmp.fileno())

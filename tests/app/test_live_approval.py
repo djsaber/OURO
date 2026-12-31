@@ -72,7 +72,7 @@ async def test_question_uses_presence_when_returned(tmp_path, gate, case):
     pkg = _install_plugin(tmp_path, "delayed", _QUESTION_PLUGIN)
     provider = Script([call("Delayed"), ProviderStreamEvent("done")], reply("done"))
     async with build_engine(tmp_path / "home", providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "delayed")
+        await engine.plugins.install(pkg, "delayed")
         await engine.plugins.configure("delayed", enabled=True)
         sid = await session(
             engine,
@@ -173,7 +173,7 @@ async def test_review_settles_against_current_requirement(
         [call("Write", {"path": "w", "content": "ok"}), ProviderStreamEvent("done")], reply("done")
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "delayed")
+        await engine.plugins.install(pkg, "delayed")
         await engine.plugins.configure("delayed", enabled=True)
         sid = await session(
             engine, "Write.", workspace=str(a), approval_mode="review", unattended=unattended

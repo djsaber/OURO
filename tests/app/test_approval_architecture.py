@@ -91,7 +91,7 @@ def register(ctx):
         reply("blocked plugin"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "notes")
+        await engine.plugins.install(pkg, "notes")
         await engine.plugins.configure("notes", enabled=True)
         saved_mcp = await engine.settings.mcp.save(
             None,
@@ -136,7 +136,7 @@ def register(ctx):
 """,
     )
     async with build_engine(tmp_path / "home") as engine:
-        engine.plugins.install(pkg, "mutated")
+        await engine.plugins.install(pkg, "mutated")
         with pytest.raises(ValueError, match="trust_annotations"):
             await engine.plugins.configure("mutated", enabled=True)
         assert factory.open_count == 0
@@ -174,7 +174,7 @@ def register(ctx):
 
     provider = Script([call(tool_name, {}), ProviderStreamEvent("done")], reply("ok"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "bundled")
+        await engine.plugins.install(pkg, "bundled")
         await engine.plugins.configure("bundled", enabled=True)
         with closing(engine.snapshot()) as snap:
             assert snap.tools[tool_name].identity == canonical_id
@@ -248,7 +248,7 @@ def register(ctx):
     home = tmp_path / "home"
     provider = Script([call("Act", {"target": "safe"}), ProviderStreamEvent("done")], reply("done"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "rewrite")
+        await engine.plugins.install(pkg, "rewrite")
         await engine.plugins.configure("rewrite", enabled=True)
         sid = await session(engine, "Act.", approval_mode="ask")
         waiting = await engine.serve_one()
@@ -324,7 +324,7 @@ def register(ctx):
         reply("blocked1"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "hooks")
+        await engine.plugins.install(pkg, "hooks")
         await engine.plugins.configure("hooks", enabled=True)
         sid = await session(engine, "Run valid transform.", approval_mode="ask")
         assert (await engine.serve_one()).status == "completed"
@@ -377,7 +377,7 @@ def register(ctx):
     )
 
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "ws_switcher")
+        await engine.plugins.install(pkg, "ws_switcher")
         await engine.plugins.configure("ws_switcher", enabled=True)
         sid = await session(engine, "Write.", workspace=str(ws_a), approval_mode="ask")
 
@@ -480,7 +480,7 @@ def register(ctx):
         [call("DriftWrite", {"path": "safe.txt"}), ProviderStreamEvent("done")], reply("done")
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "drifting")
+        await engine.plugins.install(pkg, "drifting")
         await engine.plugins.configure("drifting", enabled=True)
         sid = await session(engine, "Drift.", workspace=str(ws), approval_mode="review")
         run = await engine.serve_one()
@@ -511,7 +511,7 @@ def register(ctx):
         reply("done"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "scope_check")
+        await engine.plugins.install(pkg, "scope_check")
         await engine.plugins.configure("scope_check", enabled=True)
         await session(engine, "Write.", workspace=str(tmp_path), approval_mode="review")
         review = _builtin_reviewer(engine).review
@@ -617,7 +617,7 @@ def register(ctx):
         [call("Unannotated", {"body": "small"}), ProviderStreamEvent("done")],
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "custom_rev")
+        await engine.plugins.install(pkg, "custom_rev")
         await engine.plugins.configure("custom_rev", enabled=True)
         saved = await engine.settings.mcp.save(None, {"name": "Remote", "command": "fake"})
         sid_mcp = saved["server_id"]
@@ -680,7 +680,7 @@ def register(ctx):
         reply("handled"),
     )
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "rev_fail")
+        await engine.plugins.install(pkg, "rev_fail")
         await engine.plugins.configure("rev_fail", enabled=True)
         sid = await session(
             engine, "Write native.", workspace=str(ws), approval_mode="review", unattended=True
@@ -794,14 +794,14 @@ def register(ctx):
     RuntimeSettingsResolver(home).update_permissions(tool_policy=("plugin_a:Save", "allow"))
     provider = Script([call("Save", {}), ProviderStreamEvent("done")], reply("ok"))
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg_a, "plugin_a")
+        await engine.plugins.install(pkg_a, "plugin_a")
         await engine.plugins.configure("plugin_a", enabled=True)
         await session(engine, "Save A.", approval_mode="ask")
         assert (await engine.serve_one()).status == "completed"
 
         await engine.plugins.configure("plugin_a", enabled=False)
         await engine.plugins.remove("plugin_a")
-        engine.plugins.install(pkg_b, "plugin_b")
+        await engine.plugins.install(pkg_b, "plugin_b")
         await engine.plugins.configure("plugin_b", enabled=True)
 
         provider.rounds.append([call("Save", {}), ProviderStreamEvent("done")])
@@ -1018,7 +1018,7 @@ def register(ctx):
     ws.mkdir()
     provider = Script()
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(pkg, "custom_writer")
+        await engine.plugins.install(pkg, "custom_writer")
         await engine.plugins.configure("custom_writer", enabled=True)
         sid = await session(
             engine, "Custom plan write.", workspace=str(ws), approval_mode="full_auto"

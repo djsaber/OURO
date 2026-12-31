@@ -302,9 +302,12 @@ def show_permissions_config(
         plugin_update: tuple[str, ToolPolicyOverride | None] | None = None
         if tool_name is not None:
             assert policy is not None
-            from ouro.tools.policy import canonical_tool_identity
+            from ouro.kernel.host_tools import host_tool_identity
+            from ouro.tools.builtin import builtin_tool_names
 
-            identity = canonical_tool_identity(tool_name)
+            identity = (
+                host_tool_identity(tool_name) if tool_name in builtin_tool_names() else tool_name
+            )
             tool_update = (identity, None if policy == "clear" else policy)
         elif plugin_id is not None:
             assert policy is not None

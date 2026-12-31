@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 from ouro.app.events import tool_activity
-from ouro.app.extensions import HookRunner
+from ouro.app.extensions import HookRunner, SessionMode
 from ouro.kernel.authorization import CallAuthorization
 from ouro.kernel.driver import DriverToolResult
 from ouro.kernel.errors import (
@@ -634,6 +634,21 @@ class ToolBatchExecutor:
                 )
             ):
                 raise ToolResultContractError("tool returned an invalid outcome for this call")
+            elif result.control and not result.is_error:
+                session = self.query.get_session(attempt.session_id)
+                try:
+                    changes = SessionMode.edits(
+                        attempt.snapshot,
+                        session,
+                        str(result.control["owner_id"]),
+                        result.control["edits"],
+                    )
+                    session.modes.apply(changes)
+                except ConflictError as exc:
+                    return running.outcome(
+                        {"content": f"{running.tool_name} rejected: {exc}. Mode unchanged."},
+                        is_error=True,
+                    )
             return result
         except ToolNotDispatched as exc:
             failed = running.failure("not_dispatched", redact_text(str(exc)), uncertain=prior)

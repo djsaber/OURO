@@ -81,16 +81,15 @@ class NativeRegistry:
         catalog.acquire()
         return reader
 
-    def validate(self, catalog: Catalog) -> None:
-        tools = self.definitions()
-        clashes = {
-            name for name in tools.keys() & catalog.tools.keys() if tools[name].source != "mcp"
-        } | (
+    def validate(self, catalog: Catalog) -> set[str]:
+        reserved = {name for name, tool in self.definitions().items() if tool.source != "mcp"}
+        clashes = (reserved & catalog.tools.keys()) | (
             self.providers.keys() & catalog.providers.keys()
             | self.reviewers.keys() & catalog.approval_reviewers.keys()
         )
         if clashes:
             raise ValueError(f"duplicate contribution: {min(clashes)}")
+        return reserved
 
 
 class EngineSnapshot:
@@ -182,7 +181,7 @@ def build_engine(
     from ouro.app.tasks import Tasks
     from ouro.engine_settings import EngineSettings, SessionPolicy, agent_profiles
     from ouro.mcp.manager import MCPManager
-    from ouro.mcp.models import MCPServerConfig
+    from ouro.mcp.models import MCPServerConfig, plugin_server_id
     from ouro.mcp.runtime import MCPRuntimeResource
     from ouro.sdk.plugins import MCP
     from ouro.tools.builtin import builtin_agent_tool_definitions, builtin_run_code_definition
@@ -268,7 +267,8 @@ def build_engine(
                 # Revalidate a private snapshot in case the plugin mutated its config.
                 config = MCP(server.name, dict(server.config)).config
                 server_config = MCPServerConfig.model_validate(
-                    config | {"server_id": owner + "-" + server.name, "name": server.name}
+                    config
+                    | {"server_id": plugin_server_id(owner, server.name), "name": server.name}
                 )
                 manager.configure(server_config)
                 record = await manager.start(server_config.server_id)
@@ -424,14 +424,16 @@ async def check_wire_provider(home: Path, options: ProviderRuntimeOptions) -> Pr
 
 def plugin_store(home: Path) -> PluginStore:
     from ouro.adapters.plugins.store import PluginStore
-    from ouro.local.permissions import restrict_to_user
+    from ouro.local.locks import FileMutationLock
+    from ouro.local.permissions import publish_private_json
 
     builtins = Path(__file__).parent / "builtin_plugins"
     return PluginStore(
         home,
         {n: builtins / n for n in ("goal", "plan", "agent_context")},
         FileAccessLock,
-        restrict_to_user,
+        FileMutationLock,
+        publish_private_json,
     )
 
 

@@ -57,9 +57,9 @@ def register(ctx):
     home = tmp_path / "home"
     async with build_engine(home) as engine:
         host = engine.plugins.host
-        host.install(package, OWNER)
+        await host.install(package, OWNER)
         with pytest.raises(ConflictError):
-            host.install(package, OWNER)
+            await host.install(package, OWNER)
         with pytest.raises(ConfigError, match="credential binding"):
             await host.configure(OWNER, config={})
         calls = home / "extensions" / "data" / OWNER / "calls"
@@ -71,3 +71,22 @@ def register(ctx):
         assert not await host.configure(OWNER, enabled=True, config={"value": 1})
         assert await host.configure(OWNER, config={"value": 2})
         assert calls.read_text() == "12"
+
+
+def test_concurrent_install_preserves_each_package_and_rejects_duplicate(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    source = package_source(tmp_path / "source", "pass")
+    home = tmp_path / "home"
+
+    def install(name):
+        try:
+            plugin_store(home).install(source, name)
+            return name
+        except ConflictError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        names = list(pool.map(install, ["one", "two", "three", "four", "one", "five"]))
+    assert names.count(None) == 1
+    assert set(names) - {None} == {p.owner_id for p in plugin_store(home).list() if not p.enabled}

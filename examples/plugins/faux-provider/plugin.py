@@ -15,4 +15,4 @@ async def stream(request: ModelRequest) -> AsyncIterator[Chunk]:
 
 
 def register(context: PluginContext) -> PluginRegistration:
-    return PluginRegistration(extensions=EngineExtensions(providers={"faux": stream}))
+    return PluginRegistration(extensions=EngineExtensions(providers={"demo": stream}))

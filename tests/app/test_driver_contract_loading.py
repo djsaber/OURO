@@ -37,7 +37,7 @@ async def test_package_update_preserves_the_driver_executing_a_model_request(tmp
     provider = GatedProvider(reply("first"), reply("second"))
     async with build_engine(tmp_path / "home", providers={"default": lambda _: provider}) as engine:
         host = engine.plugins.host
-        host.install(driver("one"), "reviewer")
+        await host.install(driver("one"), "reviewer")
         await host.configure("reviewer", enabled=True)
         sid = await session(engine, "Review this.")
         async with asyncio.TaskGroup() as group:

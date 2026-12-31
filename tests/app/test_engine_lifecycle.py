@@ -66,11 +66,11 @@ async def test_configured_provider_endpoint_and_default_offline_route(tmp_path):
         await session(engine, "Hello.")
         run = await engine.serve_one()
         assert run.status == "completed", run.error
-        engine.plugins.install(EXAMPLES / "faux-provider", "example.faux")
+        await engine.plugins.install(EXAMPLES / "faux-provider", "example.faux")
         await engine.plugins.configure("example.faux", enabled=True)
     config = ProviderConfigManager(tmp_path)
     provider = config.create_provider(
-        display_name="Extension", provider_type="custom", protocol="example.faux/providers/faux"
+        display_name="Extension", provider_type="custom", protocol="example.faux/providers/demo"
     )
     endpoint = config.create_endpoint(
         provider.provider_id,
@@ -430,7 +430,7 @@ def register(ctx):
         encoding="utf8",
     )
     async with build_engine(tmp_path) as engine:
-        engine.plugins.install(source, "batch")
+        await engine.plugins.install(source, "batch")
         await engine.plugins.configure("batch", enabled=True)
         sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
         run = engine.sessions.ledger.start_run(

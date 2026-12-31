@@ -126,7 +126,8 @@ class MCPRuntimeResource:
         }
         if action not in operations:
             raise ValueError("Unknown MCP action")
-        return self._status(await operations[action](server_id))
+        async with self.edit_lock:
+            return self._status(await operations[action](server_id))
 
     async def save(
         self, server_id: str | None, update: JsonObject, *, by_name: bool = False

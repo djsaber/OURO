@@ -4,7 +4,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 from ouro.kernel.errors import ConflictError, ToolResultContractError
-from ouro.kernel.program import RUN_CODE_TOOL_NAME
+from ouro.kernel.host_tools import RUN_CODE_TOOL_NAME
 from ouro.kernel.run import RunRecord
 from ouro.kernel.submission import interrupted_call
 from ouro.kernel.tool import (

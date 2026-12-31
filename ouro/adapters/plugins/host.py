@@ -1,13 +1,16 @@
 import asyncio
-from collections.abc import Callable, Mapping
-from contextlib import AsyncExitStack
+import logging
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AsyncExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
+from threading import RLock
 from types import MappingProxyType
 
 from ouro.kernel.driver import RunDriver
+from ouro.kernel.extensions import is_plugin_protocol
 from ouro.kernel.host_tools import require_unreserved_tool_name
 from ouro.kernel.permissions import AuthorizationRequirement
 from ouro.kernel.ports.extensions import (
@@ -226,23 +229,11 @@ class Catalog:
         for owner, loaded in packages.items():
             reg = loaded.registration
             capabilities = reg.capabilities
-            for t in (
-                *capabilities.tools,
-                *(capabilities.dynamic_tools() if capabilities.dynamic_tools else ()),
-            ):
+            for t in capabilities.tools:
                 require_unreserved_tool_name(t.name)
                 bound = PluginTool(host, owner, t, loaded)
                 self.add(tools, t.name, bound.definition)
                 self.runtimes[t.name] = bound
-            if loaded.remote is not None:
-                runtime = RemoteTool(host, owner, loaded, loaded.remote)
-                for name, definition in self._read_tools(loaded.remote).items():
-                    self.add(
-                        tools,
-                        name,
-                        replace(definition, owner_id=owner, identity=f"{owner}:{name}"),
-                    )
-                    self.runtimes[name] = runtime
             for command in capabilities.commands:
                 if isinstance(command, sdk.StandaloneCommand):
                     entry: StandaloneCommandSpec | CommandSpec = StandaloneCommandSpec(
@@ -292,9 +283,12 @@ class Catalog:
                 for s in capabilities.skills
             )
             for name, provider in reg.extensions.providers.items():
+                protocol = f"{owner}/providers/{name}"
+                if not isinstance(name, str) or not is_plugin_protocol(protocol):
+                    raise ValueError(f"Invalid or reserved plugin provider name: {name}")
                 factory: ModelProviderBuilder = partial(Provider, provider)
                 self.add(providers, name, factory)
-                providers[f"{owner}/providers/{name}"] = factory
+                self.add(providers, protocol, factory)
             for name, driver in reg.extensions.drivers.items():
                 bound_driver: RunDriver = partial(drive, driver)
                 self.add(drivers, name, bound_driver)
@@ -312,8 +306,55 @@ class Catalog:
         self.drivers = MappingProxyType(drivers)
         self.compactions = MappingProxyType(compactions)
         self.approval_reviewers = MappingProxyType(approval_reviewers)
-        if packages:
-            host.validate(self)
+        reserved = host.validate(self) if packages else set()
+
+        # Static tools win. A broken source loses only its own contributions.
+        for owner, loaded in packages.items():
+            dynamic = loaded.registration.capabilities.dynamic_tools
+            if dynamic:
+                with self._refresh(host, owner, loaded, tools, reserved, "dynamic") as add:
+                    for tool in dynamic():
+                        bound = PluginTool(host, owner, tool, loaded)
+                        add(bound.definition, bound)
+            if loaded.remote is not None:
+                with self._refresh(host, owner, loaded, tools, reserved, "MCP") as add:
+                    runtime = RemoteTool(host, owner, loaded, loaded.remote)
+                    for name, definition in self._read_tools(loaded.remote).items():
+                        add(
+                            replace(definition, owner_id=owner, identity=f"{owner}:{name}"), runtime
+                        )
+
+    @contextmanager
+    def _refresh(
+        self,
+        host: ExtensionHost,
+        owner: str,
+        loaded: LoadedPackage,
+        tools: dict[str, ToolDefinition],
+        reserved: set[str],
+        source: str,
+    ) -> Iterator[Callable[[ToolDefinition, ToolRuntimePort], None]]:
+        added: list[str] = []
+
+        def add(tool: ToolDefinition, runtime: ToolRuntimePort) -> None:
+            name = tool.name
+            require_unreserved_tool_name(name)
+            if name in reserved:
+                raise ValueError(f"duplicate contribution: {name}")
+            self.add(tools, name, tool)
+            added.append(name)
+            self.runtimes[name] = runtime
+
+        try:
+            yield add
+        except Exception:
+            if host.packages.get(owner) is not loaded:
+                raise
+            for name in added:
+                del tools[name], self.runtimes[name]
+            logging.getLogger(__name__).exception(
+                "Ignoring invalid %s tools from %s", source, owner
+            )
 
     def acquire(self) -> None:
         for package in self.packages:
@@ -349,7 +390,7 @@ class ExtensionHost:
         tokens: Callable[[str, str], int | None],
         requirement: Callable[[SessionSnapshot, ToolDefinition], AuthorizationRequirement],
         mcp: MCPConnection,
-        validate: Callable[[Catalog], None],
+        validate: Callable[[Catalog], set[str]],
     ) -> None:
         self.store = store
         self.tokens, self.requirement = tokens, requirement
@@ -359,14 +400,18 @@ class ExtensionHost:
         self.packages: dict[str, LoadedPackage] = {}
         self.catalog = Catalog(self, {})
         self.lock = asyncio.Lock()
+        self.catalog_lock = RLock()
+        self.dirty = False
         self.started = False
         self.startup_diagnostics: tuple[JsonObject, ...] = ()
         self.retiring: dict[asyncio.Task[None], Path] = {}
 
     def current_catalog(self) -> Catalog:
-        if self.catalog.tools_changed():
-            self.invalidate_tools()
-        return self.catalog
+        with self.catalog_lock:
+            if self.started and (self.dirty or self.catalog.tools_changed()):
+                self.dirty = False
+                self.catalog = Catalog(self, self.packages)
+            return self.catalog
 
     def view(self, session: SessionSnapshot) -> sdk.Session:
         meta = session.meta
@@ -403,8 +448,8 @@ class ExtensionHost:
         }
 
     def invalidate_tools(self) -> None:
-        if self.started:
-            self.catalog = Catalog(self, self.packages)
+        with self.catalog_lock:
+            self.dirty = True
 
     async def _load(self, package: Package) -> LoadedPackage:
         stack = AsyncExitStack()
@@ -454,13 +499,15 @@ class ExtensionHost:
                         loaded[package.owner_id] = await self._load(package)
                     else:
                         disabled.add(package.owner_id)
-                catalog = Catalog(self, loaded)
+                with self.catalog_lock:
+                    self.dirty = False
+                    catalog = Catalog(self, loaded)
+                    self.packages, self.catalog = loaded, catalog
+                    self.started = True
             except BaseException:
                 for instance in reversed(loaded.values()):
                     await instance.stack.aclose()
                 raise
-            self.packages, self.catalog = loaded, catalog
-            self.started = True
             return disabled
 
     async def _retire(self, package: LoadedPackage) -> None:
@@ -469,9 +516,11 @@ class ExtensionHost:
 
     async def close(self) -> None:
         async with self.lock:
-            self.started = False
-            packages, self.packages = self.packages, {}
-            self.catalog = Catalog(self, {})
+            with self.catalog_lock:
+                self.dirty = False
+                self.started = False
+                packages, self.packages = self.packages, {}
+                self.catalog = Catalog(self, {})
             await asyncio.gather(*(self._retire(p) for p in packages.values()), *self.retiring)
             self.retiring.clear()
 
@@ -534,13 +583,14 @@ class ExtensionHost:
             if update:
                 await self.update(owner, path)
             else:
-                self.install(path, owner)
+                await self.install(path, owner)
             return self.describe(self.store.get(owner))
         finally:
             materializer.__exit__(None, None, None)
 
-    def install(self, path: Path, owner: str) -> None:
-        self.store.install(path, owner)
+    async def install(self, path: Path, owner: str) -> None:
+        async with self.lock:
+            self.store.install(path, owner)
 
     def _track(self, task: asyncio.Task[None], path: Path) -> None:
         self.retiring[task] = path
@@ -567,16 +617,18 @@ class ExtensionHost:
         if loaded:
             updated[owner] = loaded
         try:
-            catalog = Catalog(self, updated)
-            if package:
-                self.store.save(package)
-            else:
-                self.store.remove(self.store.get(owner))
+            with self.catalog_lock:
+                self.dirty = False
+                catalog = Catalog(self, updated)
+                if package:
+                    self.store.save(package)
+                else:
+                    self.store.remove(self.store.get(owner))
+                self.packages, self.catalog = updated, catalog
         except BaseException:
             if loaded:
                 await loaded.stack.aclose()
             raise
-        self.packages, self.catalog = updated, catalog
         if previous:
             self._track(asyncio.create_task(self._retire(previous)), previous.path)
 

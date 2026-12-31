@@ -404,7 +404,7 @@ async def dispatch(
             await engine.plugins.host.restart(owner)
             return engine.plugins.describe(owner)
         case "POST", ["v1", "plugins", owner]:
-            engine.plugins.install(Path(body["path"]), owner)
+            await engine.plugins.install(Path(body["path"]), owner)
             return {"name": owner, "enabled": False}
         case "PUT", ["v1", "plugins", owner]:
             await engine.plugins.host.update(owner, Path(body["path"]))

@@ -13,11 +13,12 @@ from ouro.kernel.context import (
     compose_system_prompt,
 )
 from ouro.kernel.errors import ConfigError, ContextBlockedError
+from ouro.kernel.host_tools import RUN_CODE_TOOL_NAME
 from ouro.kernel.message import MessageMeta, MessageRecord, context_frames
 from ouro.kernel.ports.extensions import CapabilitySnapshot, SkillPackage
 from ouro.kernel.ports.provider import ModelProvider
 from ouro.kernel.ports.storage import ContextQueryPort, SessionLedgerPort
-from ouro.kernel.program import RUN_CODE_TOOL_NAME, program_checkpoint
+from ouro.kernel.program import program_checkpoint
 from ouro.kernel.session import ModeMutation, SessionSnapshot
 from ouro.kernel.skill import render_agent_skills_prompt
 from ouro.kernel.submission import Submission

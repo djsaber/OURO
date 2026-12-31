@@ -29,7 +29,7 @@ async def test_rich_tool_output_survives_storage_and_route_changes(tmp_path, kin
     provider = Script(measured(call("Render")), reply("Received."))
     home = tmp_path / "engine"
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.host.install(source, "render")
+        await engine.plugins.host.install(source, "render")
         await engine.plugins.host.configure("render", enabled=True)
         sid = await session(engine, "Render it.")
         run = await engine.serve_one()

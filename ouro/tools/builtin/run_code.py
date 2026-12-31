@@ -1,7 +1,6 @@
 """Built-in program entry executed by the turn pipeline."""
 
-from ouro.kernel.host_tools import host_tool_identity
-from ouro.kernel.program import RUN_CODE_TOOL_NAME
+from ouro.kernel.host_tools import RUN_CODE_TOOL_NAME, host_tool_identity
 from ouro.tools.base import ToolDefinition
 from ouro.tools.builtin.common import BuiltinArguments, tool_parameters
 

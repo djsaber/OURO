@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +18,12 @@ from ouro.config.provider_headers import ProviderHeaderValue, parse_provider_hea
 from ouro.config.reasoning import EndpointReasoningConfig, ReasoningProfileConfig
 from ouro.kernel.content import MediaModality, input_modalities
 from ouro.kernel.errors import ConfigError
+from ouro.kernel.extensions import (
+    BUILTIN_PROVIDER_PROTOCOLS as BUILTIN_PROVIDER_PROTOCOLS,
+)
+from ouro.kernel.extensions import (
+    is_plugin_protocol as is_plugin_protocol,
+)
 from ouro.kernel.reasoning import (
     ReasoningCapability,
     ReasoningRequest,
@@ -48,13 +53,6 @@ ProviderType = Literal[
     "cohere",
     "custom",
 ]
-_PLUGIN_PROTOCOL = re.compile(
-    r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+/providers/[a-z][a-z0-9_-]{0,63}\Z"
-)
-
-
-def is_plugin_protocol(value: str) -> bool:
-    return _PLUGIN_PROTOCOL.fullmatch(value) is not None
 
 
 def validate_provider_protocol(value: str) -> str:
@@ -91,12 +89,6 @@ CONFIGURABLE_PROVIDER_TYPES: tuple[ProviderType, ...] = (
 SUPPORTED_PROVIDER_TYPES: tuple[ProviderType, ...] = (
     "faux",
     *CONFIGURABLE_PROVIDER_TYPES,
-)
-BUILTIN_PROVIDER_PROTOCOLS: tuple[ProviderProtocol, ...] = (
-    "faux",
-    "openai-chat-completions",
-    "openai-responses",
-    "anthropic-messages",
 )
 BUILTIN_FAUX_PROVIDER_ID = "faux"
 

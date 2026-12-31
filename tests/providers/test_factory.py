@@ -415,7 +415,7 @@ async def test_custom_compatible_endpoint_encodes_declared_reasoning_profile(
 def test_plugin_route_preserves_runtime_credentials_and_isolates_model_overrides(
     tmp_path, monkeypatch
 ):
-    protocol = "example.faux/providers/faux"
+    protocol = "example.faux/providers/demo"
     routes = ConfiguredProviders(tmp_path, build=build_model_endpoint)
     config = ProviderConfigManager(tmp_path)
     provider = config.create_provider(
@@ -455,10 +455,32 @@ def test_plugin_route_preserves_runtime_credentials_and_isolates_model_overrides
     ],
 )
 def test_plugin_route_validates_merged_options_before_construction(tmp_path, override, error):
-    protocol = "example.faux/providers/faux"
+    protocol = "example.faux/providers/demo"
     routes = ConfiguredProviders(tmp_path, build=build_model_endpoint)
     route = routes.invocation(
         "default", {"protocol": protocol, "model": "offline", **override}, None
     )
     with pytest.raises(ConfigError, match=error):
         routes.resolve(route, {protocol: lambda *_: pytest.fail("invalid options reached plugin")})
+
+
+def test_plugin_alias_cannot_capture_default_or_configured_routes(tmp_path):
+    routes = ConfiguredProviders(tmp_path, build=build_model_endpoint)
+    config = routes.endpoints
+    protocol = "myplugin/providers/demo"
+    provider = config.create_provider(
+        display_name="Configured", provider_type="custom", protocol=protocol
+    )
+    ep = config.create_endpoint(provider.provider_id, model_id="configured", make_default=True)
+    config.set_default_route(provider.provider_id, ep.endpoint_id)
+
+    def reject(*args):
+        pytest.fail("shadowed a configured route")
+
+    extensions = {
+        "default": reject,
+        provider.provider_id: reject,
+        protocol: lambda model, options: model.model_id,
+    }
+    for route in ("default", provider.provider_id):
+        assert routes.resolve(route, extensions)({}) == "configured"

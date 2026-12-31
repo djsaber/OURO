@@ -614,7 +614,7 @@ async def test_skill_preference_applies_to_attached_windows_and_model_context(tm
 
     example = Path(__file__).resolve().parents[2] / "examples/plugins/configuration-playground"
     async with windows(tmp_path, PausedProvider()) as (engine, _, first, second):
-        engine.plugins.install(example, "example.settings")
+        await engine.plugins.install(example, "example.settings")
         await engine.plugins.configure(
             "example.settings",
             enabled=True,

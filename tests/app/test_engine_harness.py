@@ -198,7 +198,7 @@ async def test_dynamic_tool_invalidates_next_model_decision_and_passive_observer
     )
     provider = Script([call("Withdraw"), ProviderStreamEvent("done")], reply("Done."))
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.host.install(pkg, "inventory")
+        await engine.plugins.host.install(pkg, "inventory")
         await engine.plugins.host.configure("inventory", enabled=True)
         sid = await session(engine, "Refresh the inventory.")
         assert (await engine.serve_one()).status == "completed"
@@ -313,7 +313,7 @@ async def test_plan_allows_registered_read_only_plugin_tools(tmp_path):
     )
     script = Script([call("InspectDocument"), ProviderStreamEvent("done")], reply("Finished."))
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
-        engine.plugins.install(package, "reader")
+        await engine.plugins.install(package, "reader")
         await engine.plugins.configure("reader", enabled=True)
         sid = await session(engine, "Read the document.", workspace=str(tmp_path))
         await engine.plugins.command(sid, "plan", "on")
@@ -325,3 +325,50 @@ async def test_plan_allows_registered_read_only_plugin_tools(tmp_path):
         assert message.content[0]["result"]["content"] == "Document inspected."
         assert message.content[0]["is_error"] is False
         assert any(mode.mode_id == "plan" for mode in engine.sessions.get(sid).modes.modes)
+
+
+@pytest.mark.parametrize("active", ["plan", "goal"])
+async def test_conflicting_mode_tool_is_a_business_rejection(tmp_path, active):
+    tool = (
+        call("CreateGoal", {"objective": "Other work"})
+        if active == "plan"
+        else call("EnterPlanMode")
+    )
+    provider = Script(measured(tool), reply("Continuing in the current mode."))
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        sid = engine.sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+        await engine.plugins.command(sid, active, "on" if active == "plan" else "Existing work")
+        if active == "plan":
+            await engine.sessions.enqueue(sid, QueuedInput({"text": "Try another mode."}))
+        [before] = engine.sessions.get(sid).modes.modes
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        [after] = engine.sessions.get(sid).modes.modes
+        assert after.mode_id == active and before.activation_id == after.activation_id
+        [receipt] = [
+            m.content[0]
+            for m in engine.sessions.query.list_messages(sid).messages
+            if m.role == "tool_result"
+        ]
+        assert receipt["is_error"]
+        assert "exclusive mode conflict" in str(receipt["result"])
+        assert len(provider.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "name", ["default", "faux", "openai-responses", "a/b", "Bad Name", "x" * 65]
+)
+async def test_reserved_or_malformed_provider_is_rejected_at_registration(tmp_path, name):
+    package = tmp_path / "invalid"
+    package.mkdir()
+    (package / "plugin.py").write_text(
+        "from ouro.sdk.plugins import *\ndef register(ctx):\n"
+        "    return PluginRegistration(extensions=EngineExtensions(providers={"
+        + repr(name)
+        + ":lambda req:None}))\n",
+        encoding="utf8",
+    )
+    async with build_engine(tmp_path) as engine:
+        await engine.plugins.install(package, "single")
+        with pytest.raises(ValueError, match="provider name"):
+            await engine.plugins.configure("single", enabled=True)

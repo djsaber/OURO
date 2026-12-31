@@ -73,7 +73,7 @@ async def connect_mcp(engine, tmp_path, source, **options):
         f"    return PluginRegistration(Capabilities(mcp=(MCP('docs', {config!r}),)))\n",
         encoding="utf-8",
     )
-    engine.plugins.install(package, "remote")
+    await engine.plugins.install(package, "remote")
     await engine.plugins.configure("remote", enabled=True)
     return "remote-docs"
 
@@ -97,7 +97,7 @@ async def test_hidden_spawn_agent_remains_reserved_for_the_host(tmp_path, dynami
         encoding="utf-8",
     )
     async with build_engine(tmp_path, agents={}) as engine:
-        engine.plugins.install(source, "sample")
+        await engine.plugins.install(source, "sample")
         with pytest.raises(ValueError, match="reserved for OURO Agent control"):
             await engine.plugins.configure("sample", enabled=True)
         assert not engine.plugins.host.configuration("sample")["enabled"]
@@ -226,6 +226,7 @@ def register(ctx):
     choice = ctx.data_dir / "field"
     def tools():
         field = choice.read_text() if choice.exists() else "query"
+        if field=="broken": raise ValueError("inventory offline")
         async def handle(call):
             (ctx.data_dir / "executed").touch()
             return Result(field + ":" + call.arguments[field])
@@ -248,7 +249,7 @@ async def test_native_refresh_does_not_rediscover_plugin_tools(tmp_path, monkeyp
     factory = FakeFactory(FakeSession(tools=[MCPRemoteTool(name="read")]))
     monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
     async with build_engine(tmp_path) as engine:
-        engine.plugins.install(package(tmp_path), "discovery")
+        await engine.plugins.install(package(tmp_path), "discovery")
         await engine.plugins.configure("discovery", enabled=True)
         with closing(engine.snapshot()) as first:
             assert first.tools["Search"].parameters_schema["required"] == ["query"]
@@ -289,7 +290,7 @@ async def test_model_decision_keeps_its_handler_while_another_window_refreshes_t
         reply("Done."),
     )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(package(tmp_path), "discovery")
+        await engine.plugins.install(package(tmp_path), "discovery")
         await engine.plugins.configure("discovery", enabled=True)
         sid = await session(engine, "Search twice.")
         async with asyncio.TaskGroup() as group:
@@ -325,7 +326,7 @@ async def test_cold_approval_checks_the_actual_arguments_against_the_current_too
         [call("Search", {"query": "term"}), ProviderStreamEvent("done")], reply("Done.")
     )
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
-        engine.plugins.install(package(tmp_path, approval=True), "discovery")
+        await engine.plugins.install(package(tmp_path, approval=True), "discovery")
         await engine.plugins.configure("discovery", enabled=True)
         sid = await session(engine, "Search.")
         waiting = await engine.serve_one()
@@ -393,7 +394,7 @@ def register(ctx):
 """,
             encoding="utf8",
         )
-        engine.plugins.install(source, "sample")
+        await engine.plugins.install(source, "sample")
         await engine.plugins.configure("sample", enabled=True)
         server.tools = [MCPRemoteTool(name="read"), MCPRemoteTool(name="search")]
         factory.tools_changed()
@@ -406,3 +407,54 @@ def register(ctx):
         assert (await engine.plugins.command(None, "check"))["notice"] == "ready"
         await engine.plugins.configure("sample", enabled=False)
         assert name in mcp_names(engine)
+
+
+async def test_dynamic_failure_is_isolated_until_the_next_refresh(tmp_path, caplog):
+    async with build_engine(tmp_path) as engine:
+        await engine.plugins.install(package(tmp_path), "discovery")
+        await engine.plugins.configure("discovery", enabled=True)
+        sid = await session(engine, "Inventory")
+        await engine.plugins.command(sid, "refresh", "broken")
+        for _ in range(2):
+            engine.capabilities()
+            with closing(engine.snapshot()) as current:
+                assert "Read" in current.tools and "Search" not in current.tools
+        assert caplog.text.count("Ignoring invalid dynamic tools from discovery") == 1
+        await engine.plugins.command(sid, "refresh", "topic")
+        with closing(engine.snapshot()) as current:
+            assert current.tools["Search"].parameters_schema["required"] == ["topic"]
+
+
+async def test_plugin_mcp_reconnect_conflict_keeps_static_tools(tmp_path, monkeypatch, caplog):
+    factory = FakeFactory(
+        FakeSession(tools=[MCPRemoteTool(name="read")]),
+        FakeSession(tools=[MCPRemoteTool(name="lookup")]),
+    )
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    async with build_engine(tmp_path) as engine:
+        await connect_mcp(engine, tmp_path, "plugin")
+        source = tmp_path / "static"
+        source.mkdir()
+        (source / "plugin.py").write_text(
+            """from ouro.sdk.plugins import *
+def register(ctx):
+    async def run(call):return Result('ok')
+    tool=Tool('remote-docs__lookup','Lookup.',run,effect='read_only')
+    return PluginRegistration(Capabilities(tools=(tool,)))
+""",
+            encoding="utf8",
+        )
+        await engine.plugins.install(source, "other")
+        await engine.plugins.configure("other", enabled=True)
+        factory.connection_lost("offline")
+
+        def conflicted():
+            engine.capabilities()
+            return "Ignoring invalid MCP tools from remote" in caplog.text
+
+        await wait_until(conflicted, description="conflicting MCP inventory")
+        engine.capabilities()
+        assert caplog.text.count("Ignoring invalid MCP tools from remote") == 1
+        with closing(engine.snapshot()) as snapshot:
+            assert snapshot.tools["remote-docs__lookup"].owner_id == "other"
+            assert "Read" in snapshot.tools

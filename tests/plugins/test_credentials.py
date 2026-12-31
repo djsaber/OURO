@@ -49,7 +49,7 @@ def register(ctx):
     monkeypatch.delenv("OURO_TEST_REQUIRED_KEY", raising=False)
     async with build_engine(home) as engine:
         host = engine.plugins.host
-        host.install(package, OWNER)
+        await host.install(package, OWNER)
         with pytest.raises(ConfigError, match="cannot be resolved"):
             await host.configure(
                 OWNER, enabled=True, credentials={"api": "env:OURO_TEST_REQUIRED_KEY"}

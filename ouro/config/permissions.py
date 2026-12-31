@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from pydantic import ConfigDict, Field, field_validator
 
-from ouro.kernel.host_tools import APPROVAL_EXEMPT_IDENTITIES
+from ouro.kernel.host_tools import APPROVAL_EXEMPT_IDENTITIES, RUN_CODE_TOOL_NAME
 from ouro.kernel.permissions import ToolPolicyOverride
-from ouro.kernel.program import RUN_CODE_TOOL_NAME
 from ouro.serialization import OuroModel
 
 DEFAULT_REVIEWER_ID = "builtin.rules"
