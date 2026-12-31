@@ -19,7 +19,7 @@ from ouro.kernel.ports.extensions import (
     SkillPackage,
     StandaloneCommandSpec,
 )
-from ouro.kernel.ports.provider import ModelProviderFactory
+from ouro.kernel.ports.provider import ModelProviderBuilder
 from ouro.kernel.ports.tools import ResolvedToolCall, ToolRuntimePort, ToolWait
 from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import (
@@ -219,7 +219,7 @@ class Catalog:
         modes: dict[str, SessionModeSpec] = {}
         hooks: list[HookRegistration] = []
         skills: list[SkillPackage] = []
-        providers: dict[str, ModelProviderFactory] = {}
+        providers: dict[str, ModelProviderBuilder] = {}
         drivers: dict[str, RunDriver] = {}
         compactions: dict[str, CompactionStrategy] = {}
         approval_reviewers: dict[str, ApprovalReviewer] = {}
@@ -292,7 +292,7 @@ class Catalog:
                 for s in capabilities.skills
             )
             for name, provider in reg.extensions.providers.items():
-                factory: ModelProviderFactory = partial(provider_factory, provider)
+                factory: ModelProviderBuilder = partial(Provider, provider)
                 self.add(providers, name, factory)
                 providers[f"{owner}/providers/{name}"] = factory
             for name, driver in reg.extensions.drivers.items():
@@ -339,10 +339,6 @@ class Catalog:
         if name in mapping:
             raise ValueError(f"duplicate contribution: {name}")
         mapping[name] = value
-
-
-def provider_factory(handler: sdk.Provider, options: JsonObject) -> Provider:
-    return Provider(handler, options)
 
 
 class ExtensionHost:

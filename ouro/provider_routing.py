@@ -25,9 +25,10 @@ from ouro.config.provider_models import (
     resolve_provider_connection,
 )
 from ouro.config.providers.manager import ProviderConfigManager
+from ouro.config.providers.runtime import model_metadata
 from ouro.config.reasoning import REASONING_REQUEST
 from ouro.kernel.errors import ConfigError
-from ouro.kernel.ports.provider import ModelProviderFactory
+from ouro.kernel.ports.provider import ModelMetadata, ModelProviderBuilder, ModelProviderFactory
 from ouro.kernel.request_context import ProviderRequestPolicy
 from ouro.kernel.values import JsonObject
 
@@ -175,6 +176,16 @@ def _binding_guard(config: ProviderConfigManager, provider_id: str, expected: tu
     return guard
 
 
+def _request_model(model: ModelMetadata, request: JsonObject) -> ModelMetadata:
+    reasoning = request.get("reasoning")
+    overrides: dict[str, Any] = {
+        k: request[k] for k in ("temperature", "max_output_tokens") if k in request
+    }
+    if reasoning:
+        overrides["reasoning_request"] = REASONING_REQUEST.validate_python(reasoning)
+    return replace(model, **overrides) if overrides else model
+
+
 class ConfiguredProviders:
     """Resolve configured model routes and cache authenticated runtime adapters."""
 
@@ -217,8 +228,10 @@ class ConfiguredProviders:
         )
 
     def resolve(
-        self, route: str, extensions: Mapping[str, ModelProviderFactory]
+        self, route: str, extensions: Mapping[str, ModelProviderBuilder]
     ) -> ModelProviderFactory:
+        if direct := extensions.get(route):
+            return lambda request: direct(ModelMetadata(route, route), request)
         provider_id, _, endpoint_id = route.partition("/")
         selected = (
             ProviderRuntimeOptions()
@@ -239,7 +252,13 @@ class ConfiguredProviders:
             )
             if options.credential_ref:
                 config["api_key"] = CredentialResolver().resolve(options.credential_ref)
-            return lambda request: factory(config | request)
+            model = model_metadata(
+                options,
+                provider_id=options.provider_id or provider_id,
+                model_id=options.model or route,
+                billing_mode="unknown",
+            )
+            return lambda request: factory(_request_model(model, request), config | request)
 
         key = options.model_dump_json()
         if key not in self.adapters:
@@ -250,16 +269,11 @@ class ConfiguredProviders:
         adapter = self.adapters[key]
 
         def provider(request: JsonObject) -> ModelEndpoint:
-            reasoning = request.get("reasoning")
-            overrides: dict[str, Any] = {
-                k: request[k] for k in ("temperature", "max_output_tokens") if k in request
-            }
-            if reasoning:
-                overrides["reasoning_request"] = REASONING_REQUEST.validate_python(reasoning)
+            selected_model = _request_model(adapter.model, request)
             return (
-                replace(adapter, model=replace(adapter.model, **overrides))
-                if overrides
-                else adapter
+                adapter
+                if selected_model is adapter.model
+                else replace(adapter, model=selected_model)
             )
 
         return provider

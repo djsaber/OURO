@@ -33,7 +33,7 @@ from ouro.kernel.ports.extensions import (
     HookRegistration,
     SessionModeSpec,
 )
-from ouro.kernel.ports.provider import ModelProviderFactory
+from ouro.kernel.ports.provider import ModelProviderBuilder, ModelProviderFactory
 from ouro.kernel.ports.tools import ToolRuntimePort
 from ouro.kernel.redaction import redact_text
 from ouro.kernel.request_context import ProviderRequestContext
@@ -67,7 +67,7 @@ class NativeRegistry:
     runtimes: Callable[[Mapping[str, ToolDefinition]], Mapping[str, ToolRuntimePort]]
     revision: Callable[[], object]
     providers: Mapping[str, ModelProviderFactory]
-    resolve: Callable[[str, Mapping[str, ModelProviderFactory]], ModelProviderFactory]
+    resolve: Callable[[str, Mapping[str, ModelProviderBuilder]], ModelProviderFactory]
     reviewers: Mapping[str, ApprovalReviewer]
     _view: EngineSnapshot | None = field(default=None, init=False)
 
@@ -109,7 +109,7 @@ class EngineSnapshot:
         self.tools = MappingProxyType({**tools, **catalog.tools})
         self.runtimes = MappingProxyType({**native.runtimes(self.tools), **catalog.runtimes})
         self.resolve = native.resolve
-        self.providers = MappingProxyType({**native.providers, **catalog.providers})
+        self.providers = native.providers
         self.reviewers = MappingProxyType({**native.reviewers, **catalog.approval_reviewers})
         self.skills = catalog.skills
         self.compaction_strategies = tuple(catalog.compactions)
@@ -141,7 +141,7 @@ class EngineSnapshot:
     def get_provider(self, protocol: str) -> ModelProviderFactory:
         if protocol in self.providers:
             return self.providers[protocol]
-        return self.resolve(protocol, self.providers)
+        return self.resolve(protocol, self.catalog.providers)
 
     def get_driver(self, driver_id: str) -> RunDriver:
         return self.catalog.drivers[driver_id]
@@ -294,7 +294,7 @@ def build_engine(
             tools,
             runtimes,
             revision,
-            providers or {},
+            MappingProxyType(dict(providers or {})),
             routes.resolve,
             {BUILTIN_RULES_REVIEWER_ID: RuleApprovalReviewer()},
         )

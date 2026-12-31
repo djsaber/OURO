@@ -3,11 +3,9 @@
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import AsyncExitStack, closing
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Protocol
 
-from ouro.config.provider_models import ProviderRuntimeOptions
-from ouro.config.providers.runtime import model_metadata
 from ouro.kernel.context import CompactionRecord, PreparedRequest
 from ouro.kernel.dialogue import project_provider_messages
 from ouro.kernel.driver import (
@@ -23,6 +21,7 @@ from ouro.kernel.permissions import (
 )
 from ouro.kernel.ports.provider import (
     ModelCapabilities,
+    ModelMetadata,
     ProviderCompletion,
     ProviderRetryNotice,
     ProviderStreamEvent,
@@ -55,33 +54,20 @@ def request_view(request: PreparedRequest) -> sdk.ModelRequest:
     )
 
 
+@dataclass(frozen=True, slots=True)
 class Provider(ModelCapabilities):
-    def __init__(self, stream: sdk.Provider, options: JsonObject) -> None:
-        self.model = model_metadata(
-            ProviderRuntimeOptions.model_validate(
-                {
-                    k: v
-                    for k, v in options.items()
-                    if k in ProviderRuntimeOptions.model_fields and k != "reasoning"
-                }
-            ),
-            provider_id=str(options.get("provider_id") or "plugin"),
-            model_id=str(options.get("model") or "default"),
-            billing_mode="unknown",
-        )
-        self.options = options
-        self.handler = stream
+    handler: sdk.Provider
+    model: ModelMetadata
+    options: JsonObject
 
     async def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]:
         view = request_view(request)
         options = deepcopy(self.options)
-        events = self.handler(
-            replace(view, model=str(options.get("model") or view.model), options=options)
-        )
+        events = self.handler(replace(view, model=self.model.model_id, options=options))
         origin: dict[str, Any] = {
-            "model": options.get("model") or view.model,
-            "provider": options.get("provider_id") or view.model,
-            "endpoint": options.get("endpoint_id"),
+            "model": self.model.model_id,
+            "provider": self.model.provider_id,
+            "endpoint": self.model.endpoint_id,
         }
         try:
             async for item in events:

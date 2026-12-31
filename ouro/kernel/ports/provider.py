@@ -384,6 +384,7 @@ class ModelProvider(Protocol):
     def stream(self, request: PreparedRequest) -> AsyncIterator[ProviderStreamEvent]: ...
 
 
+type ModelProviderBuilder = Callable[[ModelMetadata, JsonObject], ModelProvider]
 type ModelProviderFactory = Callable[[JsonObject], ModelProvider]
 
 

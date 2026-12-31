@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, closing
 from dataclasses import replace
 from datetime import timedelta
 
@@ -80,6 +80,10 @@ async def test_configured_provider_endpoint_and_default_offline_route(tmp_path):
     )
     config.set_default_route(provider.provider_id, endpoint.endpoint_id)
     async with build_engine(tmp_path) as engine:
+        with closing(engine.snapshot()) as snapshot:
+            selected = snapshot.get_provider("default")({"max_output_tokens": 101})
+            assert selected.context_budget.max_output_tokens == 101
+            assert "image" in selected.input_modalities
         sid = await session(engine, "Check the configured endpoint.")
         run = await engine.serve_one()
         assert run.status == "completed", run.error
