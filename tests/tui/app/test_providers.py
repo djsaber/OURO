@@ -609,17 +609,17 @@ async def test_model_command_refreshes_endpoints_configured_after_tui_start(
         await pilot.pause()
 
         popup = app.query_one(CommandPopup)
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/model"
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == model_key
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/model"
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == model_key
         assert app.state.status.system.model_names == ("Hot Model",)
         assert app.state.status.system.model_count == 1
 
         await pilot.press("enter")
         await wait_for_worker_group(app, pilot, group="composer-command")
         assert app.query_one(Composer).text == ""
-        assert app.state.status.model == "Hot Model"
+        assert "Hot Model" in visible_label(app.query_one(ActivityIndicator))
 
 
 @pytest.mark.asyncio
@@ -708,9 +708,11 @@ async def test_model_command_shows_endpoint_and_provider_without_changing_route_
             "supplier/gpt-9",
             "supplier/gpt-8",
         ]
-        assert popup.argument_command is not None
-        assert [item.value for item in popup.argument_command.argument_options] == expected_order
-        assert popup.argument_command.argument_options[5].display_label == "中文模型"
+        assert popup.choices.argument_command is not None
+        assert [
+            item.value for item in popup.choices.argument_command.argument_options
+        ] == expected_order
+        assert popup.choices.argument_command.argument_options[5].display_label == "中文模型"
         choices = model_choices(app.state.status.models)
         assert [choice.value for choice in choices] == expected_order
         assert choices[5].label == "中文模型"
@@ -719,7 +721,7 @@ async def test_model_command_shows_endpoint_and_provider_without_changing_route_
 
         await pilot.press(*"model")
         await pilot.pause()
-        argument = popup.selected_argument
+        argument = popup.choices.selected_argument
         assert argument is not None
         assert argument.value == "supplier/model-endpoint"
         assert argument.display_label == "Model display"

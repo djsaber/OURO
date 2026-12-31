@@ -160,7 +160,6 @@ async def test_command_output_preserves_literal_content_when_resized(show_harnes
     source = 'Goal: active\n\n{\n    "value": "**中文**"\n}\n```literal```'
     async with app.run_test(size=(width, 30)) as pilot:
         conversation = app.query_one(ConversationView)
-        conversation.show_harness_messages = show_harnesss
         await conversation.load_transcript((TranscriptEntry(kind="user", text="Real input"),))
         await conversation.append_assistant("Answer before command")
         await conversation.add_command_output(source)
@@ -191,7 +190,7 @@ async def test_command_output_preserves_literal_content_when_resized(show_harnes
 async def test_live_answer_stays_visible_until_its_history_is_ready(monkeypatch, finish):
     app = _ConversationApp()
     entered, release = threading.Event(), threading.Event()
-    render = conversation_history._render_entry_requests
+    render = conversation_history.render_entry_requests
 
     def held_render(*args, **kwargs):
         entered.set()
@@ -204,7 +203,7 @@ async def test_live_answer_stays_visible_until_its_history_is_ready(monkeypatch,
         turn = app.query_one(AssistantTurn)
         await conversation.append_assistant("Visible answer " + "content " * 300)
         await pilot.pause()
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", held_render)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", held_render)
         transferring = asyncio.create_task(
             conversation.finish_assistant()
             if finish
@@ -234,7 +233,7 @@ async def test_live_answer_stays_visible_until_its_history_is_ready(monkeypatch,
 async def test_live_reasoning_and_tools_transfer_only_after_history_renders(monkeypatch, content):
     app = _ConversationApp()
     entered, release = threading.Event(), threading.Event()
-    render = conversation_history._render_entry_requests
+    render = conversation_history.render_entry_requests
 
     def held_render(*args, **kwargs):
         entered.set()
@@ -253,7 +252,7 @@ async def test_live_reasoning_and_tools_transfer_only_after_history_renders(monk
             )
             await conversation.sync_tools((tool,))
         await pilot.pause()
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", held_render)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", held_render)
         transferring = asyncio.create_task(
             conversation.finish_assistant()
             if content == "reasoning"
@@ -335,7 +334,7 @@ async def test_prepending_history_preserves_scrolled_copy_target(kind):
 async def test_late_prefix_render_cannot_enter_a_replacement_history(monkeypatch):
     app = _HistoryApp()
     entered, release = threading.Event(), threading.Event()
-    original = conversation_history._render_entry_requests
+    original = conversation_history.render_entry_requests
 
     def held(requests, **kwargs):
         if requests[0].entry.text == "older":
@@ -346,7 +345,7 @@ async def test_late_prefix_render_cannot_enter_a_replacement_history(monkeypatch
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         await app.history.load((TranscriptEntry(kind="user", text="current"),))
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", held)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", held)
         app.history.prepend((TranscriptEntry(kind="user", text="older"),))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
@@ -368,7 +367,7 @@ async def test_switching_history_during_render_never_shows_the_previous_session(
     app = _HistoryApp()
     old_entries = tuple(TranscriptEntry(kind="assistant", text=f"old {i}") for i in range(160))
     entered, release = threading.Event(), threading.Event()
-    original = conversation_history._render_entry_requests
+    original = conversation_history.render_entry_requests
 
     def held_render(requests, **kwargs):
         if not entered.is_set():
@@ -377,7 +376,7 @@ async def test_switching_history_during_render_never_shows_the_previous_session(
         return original(requests, **kwargs)
 
     async with app.run_test(size=(100, 30)):
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", held_render)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", held_render)
         await app.history.load(old_entries, wait_for_render=False)
         try:
             assert await asyncio.to_thread(entered.wait, 5)
@@ -400,7 +399,7 @@ async def test_restored_history_keeps_old_messages_visible_until_new_tail_is_rea
     prefix = tuple(TranscriptEntry(kind="user", text=f"cached {i}") for i in range(40))
     tail = tuple(TranscriptEntry(kind="assistant", text=f"new {i}") for i in range(120))
     entered, release = threading.Event(), threading.Event()
-    render = conversation_history._render_entry_requests
+    render = conversation_history.render_entry_requests
 
     def held_render(requests, **kwargs):
         if not entered.is_set():
@@ -413,7 +412,7 @@ async def test_restored_history_keeps_old_messages_visible_until_new_tail_is_rea
         view = app.query_one(ConversationView)
         await history.load(prefix)
         state = view.take_history_state()
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", held_render)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", held_render)
         try:
             async with asyncio.timeout(3):
                 await view.load_transcript((*prefix, *tail), reusable_history=state)
@@ -432,7 +431,7 @@ async def test_restored_history_keeps_old_messages_visible_until_new_tail_is_rea
 async def test_failed_history_renderer_stops_until_content_is_reopened(monkeypatch):
     app = _HistoryApp()
     entries = tuple(TranscriptEntry(kind="assistant", text=f"entry {i}") for i in range(3))
-    render = conversation_history._render_entry_requests
+    render = conversation_history.render_entry_requests
     failures, calls = [], []
 
     def fail(*args, **kwargs):
@@ -443,7 +442,7 @@ async def test_failed_history_renderer_stops_until_content_is_reopened(monkeypat
         monkeypatch.setattr(
             app.history, "notify", lambda message, **kwargs: failures.append(message)
         )
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", fail)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", fail)
         with pytest.raises(RuntimeError, match="layout did not complete"):
             await app.history.load(entries)
         assert failures == ["Could not display this conversation. Reopen it to try again."]
@@ -452,7 +451,7 @@ async def test_failed_history_renderer_stops_until_content_is_reopened(monkeypat
         await resize_terminal(pilot, 80, 30)
         assert len(calls) == 1
         assert app.is_running
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", render)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", render)
         await app.history.load(entries)
         assert "entry 2" in app.history.rendered_text
 
@@ -496,7 +495,7 @@ async def test_history_resize_keeps_old_buffer_until_latest_width_is_ready(monke
         entered = threading.Event()
         release = threading.Event()
         calls = 0
-        render = conversation_history._render_entry_requests
+        render = conversation_history.render_entry_requests
 
         def blocked_render(*args, **kwargs):
             nonlocal calls
@@ -506,7 +505,7 @@ async def test_history_resize_keeps_old_buffer_until_latest_width_is_ready(monke
                 assert release.wait(3)
             return render(*args, **kwargs)
 
-        monkeypatch.setattr(conversation_history, "_render_entry_requests", blocked_render)
+        monkeypatch.setattr(conversation_history, "render_entry_requests", blocked_render)
         try:
             await resize_terminal(pilot, 80, 30)
             assert await asyncio.to_thread(entered.wait, 2)

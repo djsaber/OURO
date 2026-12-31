@@ -29,8 +29,8 @@ TranscriptEntryKind = Literal[
     "user", "harness", "assistant", "tool", "notice", "command", "compaction", "run"
 ]
 
-_INPUT_MESSAGE_KINDS = {"user", "harness"}
-_FRAMED_MESSAGE_KINDS = _INPUT_MESSAGE_KINDS | {"command"}
+INPUT_MESSAGE_KINDS = {"user", "harness"}
+FRAMED_MESSAGE_KINDS = INPUT_MESSAGE_KINDS | {"command"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +70,7 @@ class TranscriptEntry:
     truncate_lines: bool = False
 
 
-_PieceTag = Literal["body", "user", "reasoning"]
+PieceTag = Literal["body", "user", "reasoning"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +106,7 @@ class ReasoningLayout:
 
 
 @dataclass(slots=True)
-class _Piece:
+class Piece:
     """Prepared rows and the disclosure state that produced them.
 
     Reasoning retains its wrapped body while its label and visibility change.
@@ -114,7 +114,7 @@ class _Piece:
     """
 
     rows: list[PreparedLine]
-    tag: _PieceTag = "body"
+    tag: PieceTag = "body"
     entry_index: int = -1
     reasoning_layout: ReasoningLayout | None = None
     reasoning_expanded: bool = True
@@ -122,7 +122,7 @@ class _Piece:
 
 
 @dataclass(frozen=True, slots=True)
-class _EntryRenderRequest:
+class EntryRenderRequest:
     """Detached input for rendering one history entry outside the UI loop."""
 
     entry: TranscriptEntry
@@ -135,9 +135,9 @@ class _EntryRenderRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class _RenderedEntry:
+class RenderedEntry:
     entry_index: int
-    pieces: tuple[tuple[list[PreparedLine], _PieceTag], ...]
+    pieces: tuple[tuple[list[PreparedLine], PieceTag], ...]
     reasoning_layout: ReasoningLayout | None = None
     reasoning_expanded: bool = True
     trace_collapsed: bool | None = None

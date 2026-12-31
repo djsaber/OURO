@@ -23,7 +23,7 @@ _ATOMIC_BLOCKS = frozenset({"fence", "hr", "code_block", "html_block"})
 _LIVE_MARKDOWN_BOUNDARY_MAX_CHARS = 8 * 1024
 
 
-_BACKGROUND_MARKDOWN_CHARS = 2 * 1024
+BACKGROUND_MARKDOWN_CHARS = 2 * 1024
 
 
 def _block_starts(source: str) -> list[int]:
@@ -71,12 +71,12 @@ class AssistantMarkdownStream:
         tail_chars = self._tail_chars + len(text)
         return (
             "\n" in text
-            and _BACKGROUND_MARKDOWN_CHARS <= tail_chars <= _LIVE_MARKDOWN_BOUNDARY_MAX_CHARS
+            and BACKGROUND_MARKDOWN_CHARS <= tail_chars <= _LIVE_MARKDOWN_BOUNDARY_MAX_CHARS
         )
 
     @property
     def should_close_in_background(self) -> bool:
-        return self._tail_chars >= _BACKGROUND_MARKDOWN_CHARS
+        return self._tail_chars >= BACKGROUND_MARKDOWN_CHARS
 
     def feed(self, text: str) -> tuple[tuple[str, ...], str]:
         """Accumulate a fragment; return newly completed blocks and the live tail."""

@@ -10,6 +10,7 @@ from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import (
     COMMAND_POPUP_MAX_HEIGHT,
     COMMAND_POPUP_MIN_HEIGHT,
+    CommandChoices,
     CommandPopup,
 )
 from ouro.tui.workspace.composer.queue import QueuedInputPanel
@@ -35,15 +36,16 @@ class WelcomePanel(WelcomeHost):
         status: TuiSystemStatus | None = None,
         *,
         interaction: InteractionState | None = None,
+        choices: CommandChoices | None = None,
         welcome_style: WelcomeStyle = WELCOME_STYLES[DEFAULT_WELCOME_STYLE],
     ) -> None:
-        self.command_popup = CommandPopup()
+        self.command_popup = CommandPopup(choices)
         self.interaction_bar = InteractionBar()
         self.composer = Composer()
         self.composer.display = False
         interaction = interaction or InteractionState()
-        self.questions = AskUserPanel(interaction)
-        self.review = ReviewPanel(interaction)
+        self.questions = AskUserPanel()
+        self.review = ReviewPanel()
         self.navigation = SessionNavigationPanel()
         self.queue = QueuedInputPanel(interaction)
         self.status_line = StatusLine()

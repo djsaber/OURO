@@ -21,8 +21,8 @@ from ouro.tui.ui.menu_parts import (
     ChoiceRefreshHandler,
     MenuDestination,
     MenuLoading,
+    SavedPage,
     ScreenResult,
-    _SavedPage,
 )
 
 
@@ -54,7 +54,7 @@ class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
     ) -> None:
         super().__init__()
 
-        self._page_stack: list[_SavedPage] = []
+        self._page_stack: list[SavedPage] = []
         self._is_child = False
         self._child_background: Color | None = None
         self._pending_selections: set[tuple[int, str]] = set()
@@ -370,8 +370,8 @@ class ChoiceScreen[ScreenResultT = str](MenuPanel[ScreenResultT]):
             push_child, group=f"choice-child-{id(self)}", exclusive=True
         )
 
-    def _page(self) -> _SavedPage:
-        result = _SavedPage(
+    def _page(self) -> SavedPage:
+        result = SavedPage(
             **self._settings,
             navigation_id=self._navigation_id,
             filter_value=self.query_one("#choice-filter", Input).value,

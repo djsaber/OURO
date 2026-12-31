@@ -9,6 +9,7 @@ from ouro.config.plugin_settings import PluginCommandArgumentView, PluginCommand
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.models import TuiPluginCommandExecution
 from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import ActivityIndicator
 from ouro.tui.workspace.composer.catalog import TuiCommand, TuiCommandArgument
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
@@ -16,6 +17,7 @@ from tests.tui.helpers import (
     command_popup_text,
     resize_terminal,
     run_ready_app,
+    visible_label,
     wait_for_plugin_command,
     wait_for_worker_group,
     wait_until,
@@ -72,7 +74,7 @@ async def test_builtin_arguments_work_when_plugin_discovery_fails(
         composer.load_command("/approval r")
         await pilot.pause()
         popup = app.query_one(CommandPopup)
-        assert popup.selected_argument.value == "review"
+        assert popup.choices.selected_argument.value == "review"
         await pilot.press("enter")
         await wait_for_worker_group(app, pilot, group="composer-command")
         assert await app.client.session_approval_mode() == "review"
@@ -116,15 +118,15 @@ async def test_slash_prefix_filters_new_command_text_and_restores_existing_draft
         await pilot.press(*"model")
         await pilot.pause()
 
-        assert popup.selected_command is not None
-        assert popup.selected_command.name == "/model"
+        assert popup.choices.selected_command is not None
+        assert popup.choices.selected_command.name == "/model"
         assert composer.text == f"/model{draft}"
 
         await pilot.press("enter")
         await pilot.pause()
 
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/model"
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/model"
         assert composer.text == f"/model {draft}"
 
         await pilot.press("enter")
@@ -176,7 +178,7 @@ async def test_command_popup_hides_when_no_commands_match(
 
         popup = app.query_one(CommandPopup)
         assert popup.display is False
-        assert popup.selected_command is None
+        assert popup.choices.selected_command is None
         await pilot.press(key)
         await pilot.pause()
         assert submitted == [(text, mode, ())]
@@ -212,15 +214,15 @@ async def test_model_command_selects_from_inline_argument_menu_after_resize(
         assert composer.text == "/model "
         assert popup.display and popup.region in app.screen.region
         assert not popup.region.overlaps(composer.region)
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/model"
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == route
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/model"
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == route
 
         await pilot.press("enter")
         await wait_for_worker_group(app, pilot, group="composer-command")
         assert composer.text == ""
-        assert app.state.status.model == endpoint.model_id
+        assert endpoint.model_id in visible_label(app.query_one(ActivityIndicator))
         assert app.client.draft_configuration.model == route
         assert not list(app.screen.query_one("#textual-toastrack").query("Toast"))
 
@@ -290,10 +292,10 @@ async def test_command_selection_executes_complete_argument(
         popup = app.query_one(CommandPopup)
         assert composer.text == "/plan "
         assert composer.suggestion == ""
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/plan"
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == "on"
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/plan"
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == "on"
         assert executed == []
 
         await pilot.press("down", "enter")
@@ -305,10 +307,10 @@ async def test_command_selection_executes_complete_argument(
         composer.move_cursor((0, len(composer.text)))
         await pilot.pause()
         if is_suggestion:
-            assert popup.selected_argument is None
+            assert popup.choices.selected_argument is None
         else:
-            assert popup.selected_argument is not None
-            assert popup.selected_argument.value == "on"
+            assert popup.choices.selected_argument is not None
+            assert popup.choices.selected_argument.value == "on"
         assert composer.suggestion == "n"
         await pilot.press("enter")
         await wait_for_plugin_command(pilot)
@@ -379,7 +381,7 @@ async def test_parameterized_command_opens_argument_menu_and_executes_selection(
         popup = app.query_one(CommandPopup)
         assert composer.text == "/goal "
         assert composer.suggestion == "--token-budget N <objective>"
-        assert popup.argument_command is not None
+        assert popup.choices.argument_command is not None
 
         await pilot.press("left")
         await pilot.pause()
@@ -401,8 +403,8 @@ async def test_parameterized_command_opens_argument_menu_and_executes_selection(
         await pilot.pause()
         await pilot.press("p", "a", "u")
         await pilot.pause()
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == "pause"
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == "pause"
         assert composer.suggestion == "se"
         content = command_popup_text(popup).plain
         assert "pause" in content
@@ -496,14 +498,14 @@ async def test_arrow_navigation_preserves_command_text(window_client, tmp_path, 
         await wait_until(
             lambda: (
                 popup.display
-                and popup.argument_command is not None
+                and popup.choices.argument_command is not None
                 and not app.workspace.completion.loading_models
             ),
             pilot,
             description="command candidates loaded",
         )
-        selected = popup.selected_argument
+        selected = popup.choices.selected_argument
         await pilot.press("down", "down", "up", "up")
-        assert popup.selected_argument == selected
+        assert popup.choices.selected_argument == selected
         assert composer.text == command
         assert popup.display and app.focused is composer

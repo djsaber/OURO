@@ -17,8 +17,8 @@ from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.reasoning import ReasoningLabel
 from ouro.tui.workspace.conversation.tools import (
     ToolActivityRow,
-    _tool_activity_text,
     is_terminal_tool,
+    tool_activity_text,
 )
 from ouro.tui.workspace.conversation.turn import AssistantTurn
 from ouro.tui.workspace.conversation.viewport import TranscriptViewport
@@ -33,24 +33,21 @@ class ConversationView(TranscriptViewport):
         self,
         *,
         transcript: TranscriptState | None = None,
+        on_content: Callable[[], None] | None = None,
         reasoning_expanded: bool = True,
-        welcome_state_changed: Callable[[bool], None] | None = None,
-        show_harness_messages: bool = False,
         collapse_traces: bool = True,
     ) -> None:
         self.transcript = transcript or TranscriptState()
+        self.on_content = on_content
         super().__init__(
             ConversationHistory(
-                _tool_activity_text,
+                tool_activity_text,
                 transcript=self.transcript,
                 reasoning_expanded=reasoning_expanded,
                 collapse_traces=collapse_traces,
             )
         )
         self._reasoning_expanded = reasoning_expanded
-        self.show_harness_messages = show_harness_messages
-        self.transcript.hide_inherited = False
-        self._welcome_state_changed = welcome_state_changed
         self._live_turn = AssistantTurn(reasoning_expanded=reasoning_expanded)
         self._live_turn.display = False
         self._transcript = _ConversationTranscript(
@@ -73,10 +70,8 @@ class ConversationView(TranscriptViewport):
         self._history.prepend(entries)
 
     async def show_welcome(self) -> None:
-        self.transcript.hide_inherited = False
         await self._clear_live_transcript()
         self._history.replace(())
-        self.set_welcome_mode(True)
         self._assistant = None
         self._tools.clear()
         self._current_run_id = None
@@ -86,12 +81,8 @@ class ConversationView(TranscriptViewport):
     def showing_welcome(self) -> bool:
         return self.transcript.welcome is True
 
-    def set_welcome_mode(self, showing: bool) -> None:
-        if self.transcript.welcome == showing:
-            return
-        self.transcript.welcome = showing
-        if self._welcome_state_changed is not None:
-            self._welcome_state_changed(showing)
+    async def wait_until_rendered(self) -> None:
+        await self._history.wait_until_rendered()
 
     async def set_reasoning_expanded(self, expanded: bool) -> None:
         revision = self._history.buffer.revision
@@ -163,14 +154,12 @@ class ConversationView(TranscriptViewport):
         self,
         transcript: tuple[TranscriptEntry, ...],
         *,
-        hide_inherited: bool = False,
         held_scroll_y: float | None = None,
         reusable_history: HistoryBuffer | None = None,
         active_tools: tuple[RuntimeToolCallActivity, ...] = (),
     ) -> None:
         """Commit the transcript, leaving cold layout to the first measured frame."""
-        self.set_welcome_mode(False)
-        self.transcript.hide_inherited = hide_inherited
+        self.content_started()
         self.anchor()
         active_positions = {(t.run_id, t.batch_id, t.index) for t in active_tools}
         streaming_positions = {(t.run_id, t.turn_id, t.index) for t in active_tools if t.turn_id}
@@ -235,13 +224,12 @@ class ConversationView(TranscriptViewport):
     def presented_run_ids(self) -> frozenset[str]:
         return self._history.buffer.presented_run_ids
 
-    async def _dismiss_welcome(self) -> None:
-        """Transition from the empty welcome layout to the conversation layout."""
-        if self.transcript.welcome:
-            self.set_welcome_mode(False)
+    def content_started(self) -> None:
+        if self.showing_welcome and self.on_content:
+            self.on_content()
 
     async def append_assistant(self, text: str) -> None:
-        await self._dismiss_welcome()
+        self.content_started()
         turn = self._ensure_turn()
         blocks = await turn.feed(text)
         if not turn.display:
@@ -255,7 +243,7 @@ class ConversationView(TranscriptViewport):
         *,
         started_at: datetime | None = None,
     ) -> None:
-        await self._dismiss_welcome()
+        self.content_started()
         if self._assistant is not None and self._assistant.has_text:
             await self.finish_assistant()
         turn = self._ensure_turn()
@@ -323,6 +311,8 @@ class ConversationView(TranscriptViewport):
 
     async def sync_tools(self, tools: tuple[RuntimeToolCallActivity, ...]) -> None:
         """Reconcile the complete current tool batch, including an empty snapshot."""
+        if tools:
+            self.content_started()
         tools = tuple(tool for tool in tools if tool.name)
         if not tools and not self._tools:
             return
@@ -343,7 +333,6 @@ class ConversationView(TranscriptViewport):
             await self._retire_tools(retired)
         if not tools:
             return
-        await self._dismiss_welcome()
         has_new_tool = any(
             tool.id not in historical_tool_ids and tool.id not in self._tools for tool in tools
         )
@@ -431,7 +420,7 @@ class ConversationView(TranscriptViewport):
 
     async def add_command_output(self, output: str | TranscriptEntry) -> None:
         """Present a command result as a single line or a multiline message frame."""
-        await self._dismiss_welcome()
+        self.content_started()
         await self.finish_assistant()
         if isinstance(output, str):
             output = TranscriptEntry(

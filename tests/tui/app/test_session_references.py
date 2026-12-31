@@ -27,13 +27,13 @@ async def pick(app, pilot, expected, *, main=None):
     await pilot.press("@", *"session", "enter")
     await wait_for_worker_group(app, pilot, group="reference-options")
     popup = app.query_one(CommandPopup)
-    assert {arg.value for arg in popup._arguments} == expected
+    assert {arg.value for arg in popup.choices.arguments} == expected
     assert all(
         arg.label and "idle" in arg.description or "running" in arg.description
-        for arg in popup._arguments
+        for arg in popup.choices.arguments
     )
     if main is not None:
-        assert popup._arguments[0].value == main
+        assert popup.choices.arguments[0].value == main
     if len(expected) == 2:
         await pilot.press("space", "down", "space")
     await pilot.press("enter")

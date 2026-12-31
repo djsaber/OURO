@@ -363,9 +363,9 @@ Review the requested code carefully.
 
         popup = app.query_one(CommandPopup)
         assert app.query_one(Composer).text == "@skill "
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "@skill"
-        assert popup.selected_argument is not None
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "@skill"
+        assert popup.choices.selected_argument is not None
         assert app.window.reference_picker is not None
         assert {item.location for item in app.window.reference_picker.options.values()} == {
             str(skill_root / "SKILL.md"),

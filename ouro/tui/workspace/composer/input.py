@@ -21,7 +21,6 @@ from ouro.tui.terminal.driver import ClipboardReadError, read_system_clipboard
 from ouro.tui.terminal.presentation import ContextElement
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, theme_for
 from ouro.tui.workspace.composer.attachment_paths import PASTED_TEXT_ATTACHMENT_THRESHOLD
-from ouro.tui.workspace.composer.catalog import command_named
 from ouro.tui.workspace.composer.element_editor import ElementTextArea
 
 COMPOSER_TEXT_MIN_HEIGHT = 1
@@ -121,6 +120,7 @@ class Composer(ElementTextArea):
         self._attachment_selection = self.selection
         self._suggestion_resolver: Callable[[], str] | None = None
         # None means discovery failed; leave the input available for another attempt.
+        self.can_toggle: Callable[[str], bool] = lambda _: False
         self.command_matches: Callable[[str], bool | None] = lambda _value: True
         self.command_session_id: Callable[[], str | None] = lambda: self._history_session_id
         self._placeholder_kind: PlaceholderKind | None = None
@@ -205,9 +205,7 @@ class Composer(ElementTextArea):
             self._set_styled_placeholder(self._placeholder_kind, force=True)
 
     def render_line(self, y: int) -> Strip:
-        if isinstance(self.placeholder, Content) and (
-            not self.text or self.has_class("read-only-session")
-        ):
+        if isinstance(self.placeholder, Content) and not self.text:
             lines = self.placeholder.wrap(self.content_size.width)
             if y < len(lines):
                 content = lines[y]
@@ -224,8 +222,6 @@ class Composer(ElementTextArea):
                     content.render_segments(self.visual_style),
                     content.cell_length,
                 )
-            if self.has_class("read-only-session"):
-                return Strip.blank(self.content_size.width, self.rich_style)
         return super().render_line(y)
 
     def update_suggestion(self) -> None:
@@ -492,8 +488,7 @@ class Composer(ElementTextArea):
                 context is not None
                 and " " in context[0]
                 and not self.attachment_menu_open
-                and (command := command_named(context[0].partition(" ")[0])) is not None
-                and command.presence_toggle
+                and self.can_toggle(context[0])
             )
         return super().check_action(action, parameters)
 

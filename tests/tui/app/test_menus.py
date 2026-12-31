@@ -676,7 +676,7 @@ async def test_ptc_menu_edits_stable_identity_and_restores_inheritance(window_cl
         for iteration in range(2):
             current = (await config.runtime()).tool_execution
             screen = ToolExecutionScreen(
-                current, tools=tools, on_update=config.update_tool_execution
+                current, tools=tools, on_update=lambda draft: config.update_tool_execution(**draft)
             )
             app.push_screen(screen)
             await pilot.pause()

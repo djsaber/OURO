@@ -133,7 +133,19 @@ class ActionMenus:
 
     def menu_actions(self) -> tuple[MenuAction, ...]:
         theme = self.nav.theme()
+
+        def command(choice: Choice, destination: MenuDestination | None) -> MenuAction:
+            async def run(*, menu: ChoiceScreen) -> None:
+                if destination:
+                    await self.navigation_handlers()[destination](menu=menu, switch=False)
+                else:
+                    menu.dismiss(None)
+                    await self.dispatch(choice.value, self.session_menu.session.session_id)
+
+            return choice, run
+
         preferences: tuple[MenuAction, ...] = (
+            *(command(choice, dest) for choice, dest in self.commands.menu_commands()),
             (
                 Choice(
                     _THEME_ACTION,
@@ -338,7 +350,6 @@ class ActionMenus:
             return self.action_choices()
 
         async def select_action(selected: str) -> tuple[Choice, ...] | None:
-            source_id = self.nav.client.selection.session_id
             action_id = selected.removeprefix(_RECENT_ACTION_PREFIX)
             await self.remember_action(action_id)
             callbacks = {choice.value: callback for choice, callback in self.menu_actions()}
@@ -367,14 +378,6 @@ class ActionMenus:
                 await asyncio.shield(worker.wait())
                 return self.action_choices()
 
-            commands = {c.value: dest for c, dest in self.commands.menu_commands()}
-            if action_id not in commands:
-                return None
-            if destination := commands[action_id]:
-                await self.navigation_handlers()[destination](menu=action_screen, switch=False)
-                return None
-            action_screen.dismiss(None)
-            await self.dispatch(action_id, source_id)
             return None
 
         action_screen = open_navigation_menu(
@@ -403,7 +406,6 @@ class ActionMenus:
                         self.display.preferences.input_draft_memory_enabled,
                         group="Settings",
                     ),
-                    *(choice for choice, _ in self.commands.menu_commands()),
                     *(choice for choice, _ in entries),
                 ),
                 key=lambda choice: _ACTION_GROUP_RANK[choice.group],

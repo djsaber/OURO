@@ -380,7 +380,7 @@ async def test_composer_at_and_plain_paste_do_not_confuse_attachment_identity(
             await pilot.press(*"missing text")
             await pilot.pause()
             assert app.query_one(CommandPopup).display
-            assert app.query_one(CommandPopup).selected_argument is None
+            assert app.query_one(CommandPopup).choices.selected_argument is None
             await pilot.press(key)
             await pilot.pause()
             text, submitted_mode, attachments = submitted[-1]

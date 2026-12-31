@@ -70,6 +70,9 @@ class RuntimeToolCallActivity:
     started_at: datetime | None = None
     ended_at: datetime | None = None
 
+    def agent_link(self, run_id: str | None) -> bool:
+        return run_id is not None and self.opens_agent
+
     @property
     def opens_agent(self) -> bool:
         return self.name == "SpawnAgent" and self.status != "streaming"
@@ -440,8 +443,6 @@ class TuiBootstrap:
 class LoadedSession:
     snapshot: SessionObservationSnapshot
     session_controls: tuple[TuiSessionControlStatus, ...] = ()
-    approval_mode: SessionApprovalMode = "ask"
-    unattended: bool = False
     reasoning_state: ModelReasoningState | None = None
 
 

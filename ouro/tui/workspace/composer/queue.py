@@ -10,7 +10,7 @@ from ouro.tui.runtime.models import QueuedInput
 from ouro.tui.runtime.state import InteractionState
 from ouro.tui.terminal.presentation import file_counts, reference_labels
 from ouro.tui.terminal.theme import theme_for
-from ouro.tui.workspace.composer.popup import _trailing_badge
+from ouro.tui.workspace.composer.popup import trailing_badge
 
 
 class QueuedInputPanel(VerticalScroll):
@@ -58,7 +58,7 @@ class QueuedInputPanel(VerticalScroll):
                 row.append(prompt, style=theme.text_emphasis)
                 badge = queued_badge(item)
                 if badge:
-                    row = _trailing_badge(
+                    row = trailing_badge(
                         row, badge, self.scrollable_content_region.width, theme.accent
                     )
                 content.append_text(row)

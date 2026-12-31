@@ -191,7 +191,7 @@ async def test_growing_composer_rebounds_adjacent_panels_and_conversation(
 
     async with run_ready_app(app, size=(100, 15)) as pilot:
         await pilot.pause()
-        app.window.conversation.set_welcome_mode(False)
+        app.window.apply_welcome_mode(False)
         await pilot.pause()
         composer = app.query_one(Composer)
         popup = app.query_one(CommandPopup)
@@ -436,8 +436,8 @@ async def test_model_catalog_wait_keeps_composer_responsive(
             assert not popup.display
         else:
             assert composer.text == "/model default"
-            assert popup.argument_command.name == "/model"
-            assert popup.selected_argument.value == "local/default"
+            assert popup.choices.argument_command.name == "/model"
+            assert popup.choices.selected_argument.value == "local/default"
 
 
 async def test_closing_popup_and_clearing_multiline_draft_restore_tail(window_client, tmp_path):

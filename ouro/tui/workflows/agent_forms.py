@@ -21,7 +21,7 @@ from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, integer, json_va
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.model_choices import (
-    _RUNTIME_MODEL,
+    RUNTIME_MODEL,
     ModelSourceMenu,
     approval_choices,
     model_choices,
@@ -178,13 +178,11 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
         self._tools = {tool.name: tool for tool in tools}
         self._system_default_model = system_default_model
         configured_model = (
-            existing.model
-            if existing is not None and existing.model is not None
-            else _RUNTIME_MODEL
+            existing.model if existing is not None and existing.model is not None else RUNTIME_MODEL
         )
         self._model_menu = ModelSourceMenu(
             models,
-            conversation=Choice(_RUNTIME_MODEL, "Conversation model", group="MODEL SOURCE"),
+            conversation=Choice(RUNTIME_MODEL, "Conversation model", group="MODEL SOURCE"),
             theme=theme,
         )
         values = {
@@ -290,7 +288,7 @@ class AgentDefinitionConfigurationScreen(FormScreen[AgentProfileContent]):
             tool_selection=selection,
             model=(
                 None
-                if self.values["agent-definition-model"] == _RUNTIME_MODEL
+                if self.values["agent-definition-model"] == RUNTIME_MODEL
                 else self.values["agent-definition-model"]
             ),
             approval_mode=approval_mode,

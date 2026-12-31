@@ -1,4 +1,4 @@
-from ouro.tui.workspace.composer.catalog import matching_commands, resolve_command
+from ouro.tui.workspace.catalog import matching_commands, resolve_command
 
 
 def test_summary_command_is_discoverable_without_arguments():

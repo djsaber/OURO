@@ -32,7 +32,7 @@ async def test_welcome_file_picker_filters_and_attaches_after_terminal_shrinks(
         popup = app.query_one(CommandPopup)
         assert popup.display and popup.region in app.screen.region
         assert not popup.region.overlaps(composer.region)
-        assert popup.selected_argument.value == str(target)
+        assert popup.choices.selected_argument.value == str(target)
         await pilot.press("enter")
         await wait_for_worker_group(app, pilot, group="attachment-reference")
         assert [ref.path for ref in composer.input_content.attachments] == [str(target)]

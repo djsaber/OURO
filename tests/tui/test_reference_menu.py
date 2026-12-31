@@ -36,7 +36,7 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
         for key in ["down"] * 120 + ["up"] * 40:
             app.post_message(events.Key(key, None))
         await pilot.pause()
-        assert popup.selected_argument.value == str(entries[79].path)
+        assert popup.choices.selected_argument.value == str(entries[79].path)
         assert entries[79].path.name in screen_text(app)
         assert app.focused is composer and composer.text == "@file "
         await pilot.press("space")
@@ -47,7 +47,7 @@ async def test_large_file_menu_drains_arrow_bursts_then_filters_and_selects(
             pilot,
             description="filtered file visible after the menu scrolls back",
         )
-        assert popup.selected_argument.checked
+        assert popup.choices.selected_argument.checked
         visible = screen_text(app)
         assert entries[79].path.name in visible
         assert entries[78].path.name not in visible and entries[80].path.name not in visible
@@ -92,7 +92,7 @@ async def test_reference_heading_and_count_stay_visible_while_scrolling_and_filt
         composer.set_attachment_query("unmatched")
         await pilot.pause()
         assert popup.display and heading.display and heading.content.plain.endswith("[1]")
-        assert popup.selected_argument is None
+        assert popup.choices.selected_argument is None
         assert composer.draft_content.is_empty
         await pilot.press("enter")
         await wait_for_workers(

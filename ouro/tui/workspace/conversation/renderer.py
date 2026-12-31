@@ -23,23 +23,23 @@ from ouro.tui.terminal.rendering import RangeSelectionOnly
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.terminal.wrapping import ProseText, wrap_plain_lines
 from ouro.tui.workspace.conversation.history_models import (
-    _FRAMED_MESSAGE_KINDS,
+    FRAMED_MESSAGE_KINDS,
     CompactionPresentation,
+    EntryRenderRequest,
+    PieceTag,
     PreparedLine,
     ReasoningLayout,
+    RenderedEntry,
     ToolActivityRenderer,
-    _EntryRenderRequest,
-    _PieceTag,
-    _RenderedEntry,
 )
-from ouro.tui.workspace.conversation.markdown_stream import _BACKGROUND_MARKDOWN_CHARS
+from ouro.tui.workspace.conversation.markdown_stream import BACKGROUND_MARKDOWN_CHARS
 
-_HISTORY_ACTION = "ouro_history_action"
-_LABEL_ACTION = "label"
+HISTORY_ACTION = "ouro_history_action"
+LABEL_ACTION = "label"
 
 
-_ACTION_STYLE = Style(meta={_HISTORY_ACTION: True})
-_LABEL_STYLE = Style(meta={_HISTORY_ACTION: _LABEL_ACTION})
+_ACTION_STYLE = Style(meta={HISTORY_ACTION: True})
+_LABEL_STYLE = Style(meta={HISTORY_ACTION: LABEL_ACTION})
 
 
 def materialize_line(line: PreparedLine) -> Strip:
@@ -53,7 +53,7 @@ def _thought_label(
     expanded: bool,
     theme: TuiTheme,
 ) -> Text:
-    label = _reasoning_label_text(
+    label = reasoning_label_text(
         "Thought",
         reasoning_seconds,
         expanded=expanded,
@@ -63,7 +63,7 @@ def _thought_label(
     return label
 
 
-def _reasoning_label_text(
+def reasoning_label_text(
     label: str,
     duration_seconds: float | None,
     *,
@@ -183,7 +183,7 @@ def _format_user_message_timestamp(
     return f"{date_label}{separator}{time_label}"
 
 
-def _highlight_message_row(line: Strip, *, label: bool, theme: TuiTheme) -> Strip:
+def highlight_message_row(line: Strip, *, label: bool, theme: TuiTheme) -> Strip:
     """Paint an interactive label or message panel without laying out the entry again."""
     hover = Style(color=theme.text_highlight) if label else Style(bgcolor=theme.highlight)
     segments = []
@@ -191,15 +191,15 @@ def _highlight_message_row(line: Strip, *, label: bool, theme: TuiTheme) -> Stri
         style = segment.style
         if (
             style is not None
-            and style.meta.get(_HISTORY_ACTION)
-            and (style.meta[_HISTORY_ACTION] == _LABEL_ACTION if label else style.bgcolor)
+            and style.meta.get(HISTORY_ACTION)
+            and (style.meta[HISTORY_ACTION] == LABEL_ACTION if label else style.bgcolor)
         ):
             segment = Segment(segment.text, style + hover, segment.control)
         segments.append(segment)
     return Strip(segments, line.cell_length)
 
 
-def _apply_selection_style(
+def apply_selection_style(
     strip: Strip,
     start: int,
     end: int,
@@ -375,7 +375,7 @@ class ReasoningLines(RangeSelectionOnly, Widget):
         )
         selection = self.text_selection
         if selection is not None and (span := selection.get_span(y)) is not None:
-            painted = _apply_selection_style(
+            painted = apply_selection_style(
                 painted,
                 *span,
                 self.screen.get_component_rich_style("screen--selection", partial=True),
@@ -406,7 +406,7 @@ class ReasoningLines(RangeSelectionOnly, Widget):
         if not source:
             return
 
-        if len(source) >= _BACKGROUND_MARKDOWN_CHARS:
+        if len(source) >= BACKGROUND_MARKDOWN_CHARS:
             self._render_active = True
             self._render_idle.clear()
             self.run_worker(self._render_pending(), group="stream-lines")
@@ -586,7 +586,7 @@ def _run_summary(run: RunPresentation, theme: TuiTheme) -> Text:
 
 
 def _reasoning_rows(
-    request: _EntryRenderRequest,
+    request: EntryRenderRequest,
     layout: ReasoningLayout | None,
     console: Console,
     options: ConsoleOptions,
@@ -610,14 +610,14 @@ def _reasoning_rows(
 
 
 def _entry_renderables(
-    request: _EntryRenderRequest,
+    request: EntryRenderRequest,
     render_tool: ToolActivityRenderer,
-) -> list[tuple[RenderableType, _PieceTag]]:
+) -> list[tuple[RenderableType, PieceTag]]:
     """Build Rich renderables from a detached presentation snapshot."""
 
     entry = request.entry
     theme = request.theme
-    if entry.kind in _FRAMED_MESSAGE_KINDS:
+    if entry.kind in FRAMED_MESSAGE_KINDS:
         return [
             (
                 Padding(
@@ -644,7 +644,7 @@ def _entry_renderables(
             theme=theme,
             agent=entry.agent,
         )
-        if entry.tool.opens_agent and entry.run_id is not None:
+        if entry.tool.agent_link(entry.run_id):
             if request.highlighted:
                 rendered = theme.highlight_text(rendered)
             rendered.stylize(_ACTION_STYLE, 0, len(rendered))
@@ -675,7 +675,7 @@ def _entry_renderables(
             summary.overflow = "ellipsis"
         return [(Padding(summary, (0, 0, 1, 0)), "body")]
 
-    pieces: list[tuple[RenderableType, _PieceTag]] = []
+    pieces: list[tuple[RenderableType, PieceTag]] = []
     if entry.text:
         pieces.append(
             (
@@ -698,14 +698,14 @@ def _render_rows(
     return rows or [PreparedLine.blank(width)]
 
 
-def _render_entry_requests(
-    requests: tuple[_EntryRenderRequest, ...],
+def render_entry_requests(
+    requests: tuple[EntryRenderRequest, ...],
     *,
     render_tool: ToolActivityRenderer,
     console: Console,
     options: ConsoleOptions,
     render_contexts: dict[TuiTheme, tuple[Console, ConsoleOptions]],
-) -> tuple[_RenderedEntry, ...]:
+) -> tuple[RenderedEntry, ...]:
     """Parse Markdown, highlight code, and render a detached entry batch."""
 
     def context_for(theme: TuiTheme) -> tuple[Console, ConsoleOptions]:
@@ -729,7 +729,7 @@ def _render_entry_requests(
             render_contexts[theme] = context
             return context
 
-    rendered: list[_RenderedEntry] = []
+    rendered: list[RenderedEntry] = []
     for request in requests:
         layout = request.reasoning_layout
         if layout is not None and (
@@ -740,7 +740,7 @@ def _render_entry_requests(
             layout = _prepare_reasoning_layout(
                 request.entry.reasoning, width=max(1, options.max_width - 1), theme=request.theme
             )
-        pieces: list[tuple[list[PreparedLine], _PieceTag]] = (
+        pieces: list[tuple[list[PreparedLine], PieceTag]] = (
             [(_reasoning_rows(request, layout, *context_for(request.theme)), "reasoning")]
             if request.entry.kind == "assistant" and request.entry.reasoning
             else []
@@ -750,7 +750,7 @@ def _render_entry_requests(
             for renderable, tag in _entry_renderables(request, render_tool)
         )
         rendered.append(
-            _RenderedEntry(
+            RenderedEntry(
                 entry_index=request.entry_index,
                 pieces=tuple(pieces),
                 reasoning_layout=layout,

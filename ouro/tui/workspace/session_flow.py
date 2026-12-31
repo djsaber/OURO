@@ -57,8 +57,7 @@ class SessionFlow:
     inputs: InputFlow
 
     async def show_welcome(self, *, refresh_status: bool = True) -> None:
-        status = self.win.state.status
-        selection = self.win.client.selection
+        selection = self.win.state.session
         if not self.win.surface_available():
             return
         configuration = self.inputs.drafts.welcome_configuration
@@ -70,8 +69,7 @@ class SessionFlow:
         ):
             prepared = await self.win.client.prepare_new_session(configuration)
             self.win.client.activate_new_session(prepared)
-            status.model = status_model_label(prepared.model)
-            self.win.surface.status_line.indicator.set_model(status.model)
+            self.win.surface.status_line.indicator.set_model(status_model_label(prepared.model))
             for warning in prepared.warnings:
                 self.win.app.notify(warning, severity="warning", markup=False)
             await self.win.refresh_reasoning_indicator()
@@ -90,19 +88,20 @@ class SessionFlow:
                 self.win.render_welcome()
             except (OuroError, ValueError) as exc:
                 self.win.notify_error("Could not restore the workspace", exc, severity="warning")
+        self.win.transcript.hide_inherited = False
+        self.win.apply_welcome_mode(True)
         await self.win.conversation.show_welcome()
         if not self.win.surface_available():
             return
-        await self.inputs.restore_input_draft(selection.session_id)
+        self.inputs.restore_input_draft(selection.session_id)
         if refresh_status:
-            self.win.app.call_after_refresh(self.win.start_welcome_status_refresh)
+            self.win.start_welcome_status_refresh()
 
     async def new_session(self) -> None:
         session_state = self.win.state.session
         history = self.win.state.history
-        status = self.win.state.status
-        session_state.revision += 1
-        revision = session_state.revision
+        session_state.load_generation += 1
+        generation = session_state.load_generation
         try:
             prepared = await self.win.client.prepare_new_session(
                 self.inputs.drafts.welcome_configuration
@@ -112,12 +111,13 @@ class SessionFlow:
         except Exception as exc:  # noqa: BLE001 - keep the current view on failure.
             self.win.notify_error("Could not start a new conversation", exc)
             return
-        if self.win.state.closing or revision != session_state.revision:
+        if self.win.state.closing or generation != session_state.load_generation:
             return
         async with session_state.surface_lock:
-            if self.win.state.closing or revision != session_state.revision:
+            if self.win.state.closing or generation != session_state.load_generation:
                 return
             self.win.client.activate_new_session(prepared)
+            generation = session_state.load_generation
             self.inputs.remember_draft_configuration()
             for warning in prepared.warnings:
                 self.win.app.notify(warning, severity="warning", markup=False)
@@ -141,17 +141,17 @@ class SessionFlow:
                     workspace=self.win.state.session.workspace,
                 )
                 status_line = self.win.surface.status_line
-                status.model = status_model_label(model)
-                status_line.indicator.set_model(status.model)
+                status_line.indicator.set_model(status_model_label(model))
                 status_line.indicator.set_activity("idle")
                 status_line.set_context(None)
                 status_line.indicator.set_subagent(None)
                 status_line.indicator.set_session_controls(())
                 self.inputs.interactions.sync_interaction(None)
-                await self.win.refresh_approval_indicator()
-                await self.win.refresh_reasoning_indicator()
                 self.win.set_queue(())
-                await self.show_welcome()
+        await self.win.refresh_approval_indicator()
+        await self.win.refresh_reasoning_indicator()
+        if generation == session_state.load_generation:
+            await self.show_welcome()
 
     async def open_session(self, session_id: str) -> None:
         self.win.surface.status_line.indicator.set_activity("loading_session")
@@ -159,23 +159,23 @@ class SessionFlow:
 
     async def show_observed_session(self, session_id: str, *, select: bool = False) -> None:
         session_state = self.win.state.session
-        session_state.revision += 1
-        revision = session_state.revision
+        session_state.load_generation += 1
+        generation = session_state.load_generation
         observation: TuiSessionObservation | None = None
         try:
             observation = await self.win.client.observe_session(session_id)
             select_control = (
                 select
-                or observation.control_session.session_id != self.win.client.selection.session_id
+                or observation.control_session.session_id != self.win.state.session.session_id
             )
             await self.install_session_surface(
                 observation.loaded,
                 subscription=observation.subscription,
-                revision=revision,
+                generation=generation,
                 selection=observation if select_control else None,
             )
         except Exception, asyncio.CancelledError:
-            if revision == session_state.revision:
+            if generation == session_state.load_generation:
                 self.restore_projection_activity(session_state.projection)
             raise
         finally:
@@ -247,7 +247,7 @@ class SessionFlow:
                         ):
                             session.projection.apply_metadata(metadata)
                             if session.allows("submit"):
-                                self.win.client.selection.archived = metadata.archived
+                                self.win.state.session.archived = metadata.archived
                                 session.title = metadata.title
                                 self.win.set_title(metadata.title)
                                 self.win.apply_approval_status(
@@ -255,7 +255,6 @@ class SessionFlow:
                                 )
                     continue
                 if (snapshot := batch.snapshot) is not None:
-                    revision = session.revision
                     if session.projection and session.projection.is_queue_update(snapshot):
                         async with self.win.state.interaction.queue_lock, session.surface_lock:
                             if self.win.state.closing or session.observation is not subscription:
@@ -264,10 +263,7 @@ class SessionFlow:
                                 self.win.set_queue(snapshot.queued_inputs, waiting=True)
                         continue
                     loaded = await self.win.client.load_observation_snapshot(snapshot)
-                    if not await self.install_session_surface(
-                        loaded, subscription=subscription, revision=revision
-                    ):
-                        return
+                    await self.install_session_surface(loaded, subscription=subscription)
                     continue
                 if batch.events:
                     await self.present_observation_events(subscription, batch)
@@ -282,7 +278,7 @@ class SessionFlow:
         if (
             self.win.state.closing
             or view_revision != session_state.revision
-            or self.win.client.selection.session_id != session_id
+            or self.win.state.session.session_id != session_id
             or (
                 session_state.projection is not None
                 and session_state.projection.session_id != session_id
@@ -292,10 +288,11 @@ class SessionFlow:
         current = session_state.observation
         if current is not None and current.session_id == session_id and not current.closed:
             return
+        generation = session_state.load_generation
         observation = await self.win.client.observe_session(session_id)
         try:
             await self.install_session_surface(
-                observation.loaded, subscription=observation.subscription, revision=view_revision
+                observation.loaded, subscription=observation.subscription, generation=generation
             )
         finally:
             if session_state.observation is not observation.subscription:
@@ -306,18 +303,28 @@ class SessionFlow:
         loaded: LoadedSession,
         *,
         subscription: WindowObservation,
-        revision: int,
+        generation: int | None = None,
         selection: TuiSessionObservation | None = None,
     ) -> bool:
         session_state = self.win.state.session
         session = loaded.snapshot.session
-        prepared = await self.prepare_history(loaded, revision)
-        if prepared is None:
+
+        def stale() -> bool:
+            if self.win.state.closing:
+                return True
+            if generation is None:
+                return session_state.observation is not subscription
+            return generation != session_state.load_generation
+
+        if stale():
             return False
         tree = await self.navigation_tree(session)
         try:
             async with session_state.surface_lock:
-                if self.win.state.closing or revision != session_state.revision:
+                if stale():
+                    return False
+                prepared = await self.prepare_history(loaded)
+                if stale():
                     return False
                 nodes = (
                     tree.initial_snapshot.nodes
@@ -338,28 +345,21 @@ class SessionFlow:
                         f"subagent session {session.session_id} is absent from "
                         f"Agent tree {session.agent_root_session_id}"
                     )
-                if selection is not None:
-                    self.win.client.activate_observation(selection)
-                if session_state.session_id == session.session_id:
-                    session_state.archived = session.archived
-                self.install_tree(tree)
                 with self.win.app.batch_update():
-                    await self.mount_session(loaded, prepared, agent, selection is not None)
+                    await self.mount_session(loaded, prepared, agent, selection, tree)
                 self.replace_observation(subscription)
                 return True
         finally:
             if tree is not session_state.tree:
                 tree.close()
 
-    async def prepare_history(self, loaded: LoadedSession, revision: int) -> PreparedHistory | None:
+    async def prepare_history(self, loaded: LoadedSession) -> PreparedHistory:
         session_state = self.win.state.session
         history = self.win.state.history
         session = loaded.snapshot.session
         snapshot, retained_prefix, retained_anchor = await self.history.prepare_retained_history(
-            loaded.snapshot, revision
+            loaded.snapshot, session_state.revision
         )
-        if self.win.state.closing or revision != session_state.revision:
-            return None
         retained_run_ids: frozenset[str] = frozenset()
         retained_before_cursor: int | None = None
         if retained_anchor is not None:
@@ -378,8 +378,6 @@ class SessionFlow:
         )
         if retained_prefix:
             transcript = (*retained_prefix, *transcript)
-        if self.win.state.closing or revision != session_state.revision:
-            return None
         return PreparedHistory(
             snapshot,
             projection,
@@ -405,7 +403,7 @@ class SessionFlow:
             )
             return await self.win.client.stream.subscribe_agent_tree(session.agent_root_session_id)
 
-    async def handoff_draft(
+    def handoff_draft(
         self, session: SessionView, agent: AgentTreeNode | None, select: bool
     ) -> None:
         session_state = self.win.state.session
@@ -428,18 +426,19 @@ class SessionFlow:
             self.inputs.remember_composer(
                 visible_session_id, composer.draft_content, composer.context_element
             )
-        if read_only and session_state.allows("submit"):
+        if read_only and visible_session_id != session.session_id:
+            composer.bind_history(session.session_id)
             composer.load_input(InputContent())
         elif not read_only and not session_state.allows("submit"):
             returning_to_owner = (
                 session_state.agent is not None
                 and session_state.agent.root_session_id == session.session_id
             )
-            await self.inputs.restore_input_draft(
+            self.inputs.restore_input_draft(
                 session.session_id, retain=side_switch or returning_to_owner
             )
         elif not read_only and visible_session_id != session.session_id and select:
-            await self.inputs.restore_input_draft(session.session_id, retain=side_switch)
+            self.inputs.restore_input_draft(session.session_id, retain=side_switch)
         session_state.agent = agent
         composer.set_class(read_only, "read-only-session")
         self.win.sync_session_navigation_panel(session.session_id)
@@ -453,7 +452,8 @@ class SessionFlow:
         loaded: LoadedSession,
         prepared: PreparedHistory,
         agent: AgentTreeNode | None,
-        select: bool,
+        selection: TuiSessionObservation | None,
+        tree: WindowTree,
     ) -> None:
         session_state = self.win.state.session
         session = loaded.snapshot.session
@@ -469,10 +469,9 @@ class SessionFlow:
             and reusable_history.anchor.history_epoch != session.history_epoch
         ):
             reusable_history = None
-        await self.handoff_draft(session, agent, select)
+        self.win.transcript.hide_inherited = session.side_source_id is not None
         await conversation.load_transcript(
             prepared.transcript,
-            hide_inherited=session.side_source_id is not None,
             held_scroll_y=reusable_history.scroll_y if reusable_history else None,
             reusable_history=reusable_history.state if reusable_history else None,
             active_tools=projection.activity.tool_calls
@@ -480,6 +479,17 @@ class SessionFlow:
             and not all(is_terminal_tool(t) for t in projection.activity.tool_calls)
             else (),
         )
+        if selection is not None or (
+            session_state.visible_id is not None and session_state.visible_id != session.session_id
+        ):
+            session_state.revision += 1
+        if selection is not None:
+            self.win.client.activate_observation(selection)
+        if session_state.session_id == session.session_id:
+            session_state.archived = session.archived
+        self.install_tree(tree)
+        self.handoff_draft(session, agent, selection is not None)
+        self.win.apply_welcome_mode(False)
         self.history.install_cursor(
             snapshot,
             prepared.retained_anchor,
@@ -497,12 +507,8 @@ class SessionFlow:
         )
         conversation.sync_agents(tuple(session_state.nodes.values()))
         self.win.show_session_status(loaded)
-        if not read_only:
-            self.win.show_reasoning(loaded.reasoning_state)
-            self.win.sync_composer_placeholder()
-            self.inputs.interactions.sync_input_state(
-                self.win.state.interaction.pending, focus=True
-            )
+        self.win.sync_composer_placeholder()
+        self.inputs.interactions.sync_input_state(self.win.state.interaction.pending, focus=True)
 
     def apply_tree(self, snapshot: AgentTreeSnapshot) -> None:
         state = self.win.state.session
@@ -518,7 +524,6 @@ class SessionFlow:
         if state.tree:
             state.tree.close()
         state.tree = subscription
-        state.root_id = subscription.root_session_id if subscription else None
         if not subscription:
             state.nodes.clear()
             state.side_sessions = ()
@@ -533,18 +538,17 @@ class SessionFlow:
         session_state = self.win.state.session
         try:
             async for snapshot in subscription:
-                if self.win.state.closing or session_state.tree is not subscription:
-                    return
-                nodes = snapshot.nodes
-                if nodes == tuple(session_state.nodes.values()):
-                    self.apply_tree(snapshot)
-                    continue
-                previous = session_state.nodes
-                self.apply_tree(snapshot)
-                if pending_requests(previous.values()) != pending_requests(nodes):
-                    self.inputs.interactions.request_agent_interactions()
                 async with session_state.surface_lock:
-                    if session_state.tree is subscription and self.win.surface_available():
+                    if self.win.state.closing or session_state.tree is not subscription:
+                        return
+                    previous = session_state.nodes
+                    nodes = snapshot.nodes
+                    self.apply_tree(snapshot)
+                    if nodes == tuple(previous.values()):
+                        continue
+                    if pending_requests(previous.values()) != pending_requests(nodes):
+                        self.inputs.interactions.request_agent_interactions()
+                    if self.win.surface_available():
                         self.win.conversation.sync_agents(nodes)
                         visible_agent = session_state.agent
                         if visible_agent is not None:
@@ -638,7 +642,6 @@ class SessionFlow:
         except OuroError as exc:
             self.win.notify_error("Could not save display preferences", exc)
             return False
-        self.win.conversation.show_harness_messages = enabled
         session_id = self.win.state.session.visible_id
         if session_id is not None:
             await self.show_observed_session(session_id)

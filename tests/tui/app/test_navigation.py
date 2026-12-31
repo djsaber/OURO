@@ -250,17 +250,17 @@ async def test_slash_opens_filters_navigates_and_executes_command_popup(
 
         popup = app.query_one(CommandPopup)
         assert popup.display is True
-        first = popup.selected_command
+        first = popup.choices.selected_command
         assert first is not None and first.name in command_popup_text(popup).plain
 
         await pilot.press("down")
         await pilot.pause()
-        assert popup.selected_command is not None
-        assert popup.selected_command != first
+        assert popup.choices.selected_command is not None
+        assert popup.choices.selected_command != first
 
         await pilot.press("up")
         await pilot.pause()
-        assert popup.selected_command == first
+        assert popup.choices.selected_command == first
 
         await pilot.press("escape")
         assert popup.display is False
@@ -270,8 +270,8 @@ async def test_slash_opens_filters_navigates_and_executes_command_popup(
         await pilot.press("slash", "h")
         await pilot.pause()
         assert popup.display is True
-        assert popup.selected_command is not None
-        assert popup.selected_command.name == "/help"
+        assert popup.choices.selected_command is not None
+        assert popup.choices.selected_command.name == "/help"
 
         await pilot.press("enter")
         await _wait_for_screen(app, ChoiceScreen, title="KEYBOARD HELP")
@@ -309,7 +309,7 @@ async def test_child_shortcuts_navigate_runs_without_user_messages(
         await pilot.pause()
         bottom = conversation.scroll_y
         assert bottom > 0
-        assert app.query_one(Composer).disabled
+        assert not app.query_one(Composer).attachments_enabled
         await pilot.press("alt+up")
         await pilot.pause()
         previous = conversation.scroll_y
@@ -320,4 +320,4 @@ async def test_child_shortcuts_navigate_runs_without_user_messages(
         await pilot.press("alt+down")
         await pilot.pause()
         assert conversation.scroll_y == previous
-        assert app.query_one(Composer).disabled
+        assert not app.query_one(Composer).attachments_enabled

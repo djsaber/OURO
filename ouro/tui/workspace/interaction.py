@@ -8,6 +8,7 @@ from textual.widget import Widget
 
 from ouro.tui.runtime.models import PendingInteraction
 from ouro.tui.runtime.state import LatestRunner
+from ouro.tui.workspace.interactions import ReplyChanged
 from ouro.tui.workspace.interactions.bar import InteractionBar
 from ouro.tui.workspace.interactions.forms import project_question_form
 from ouro.tui.workspace.interactions.questions import AskUserPanel
@@ -76,7 +77,11 @@ class InteractionFlow:
                 partial(self.respond, message.interaction, message.answer), group="interaction"
             )
 
-    def request_reply(self) -> None:
+    def request_reply(self, message: ReplyChanged) -> None:
+        state = self.win.state.interaction
+        if state.pending is None or message.interaction != state.pending:
+            return
+        state.reply = message.reply
         self.win.sync_composer_placeholder()
         self.sync_input_state(self.win.state.interaction.pending, focus=True)
 
@@ -117,7 +122,7 @@ class InteractionFlow:
 
     async def read_agent_interactions(self) -> tuple[PendingInteraction, ...] | None:
         projection = self.win.state.session.projection
-        revision = self.win.client.selection.revision
+        revision = self.win.state.session.revision
         try:
             interactions = await self.win.client.sessions.agent_interactions()
         except Exception:
@@ -127,7 +132,7 @@ class InteractionFlow:
             self.win.state.closing
             or not self.win.state.session.allows("respond")
             or projection is not self.win.state.session.projection
-            or revision != self.win.client.selection.revision
+            or revision != self.win.state.session.revision
         ):
             return None
         return interactions
@@ -199,16 +204,17 @@ class InteractionFlow:
         if not self.win.surface_available():
             return
         composer = self.win.surface.composer
-        session_id = self.win.client.selection.session_id
-        editable = self.win.state.session.allows("respond") and interaction is None
+        session_id = self.win.state.session.session_id
+        editable = self.win.state.session.allows("submit") and interaction is None
         selecting_edit = session_id is not None and self.win.state.interaction.editing == session_id
-        composer.submission_pending = selecting_edit or self.blocks_submission(session_id)
+        composer.submission_pending = (
+            not self.win.state.session.allows("submit")
+            or selecting_edit
+            or self.blocks_submission(session_id)
+        )
         composer.attachments_enabled = editable and not composer.submission_pending
         if not composer.attachments_enabled:
             self.win.close_attachment_menu()
-        if not self.win.state.session.allows("respond"):
-            composer.disabled = True
-            return
         target: Widget = composer
         disabled = False
         if interaction is not None and interaction.kind == "approval":

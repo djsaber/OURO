@@ -23,22 +23,24 @@ from ouro.tui.workflows.model_choices import (
     reasoning_choices,
     sorted_models,
 )
-from ouro.tui.workspace.composer.attachment_picker import AttachmentPicker
-from ouro.tui.workspace.composer.catalog import (
+from ouro.tui.workspace.catalog import (
     HELP_SHORTCUTS,
     REFERENCE_COMMANDS,
     TUI_COMMANDS,
-    TuiCommand,
-    TuiCommandArgument,
-    argument_suggestion,
+    Command,
     command_named,
-    matching_arguments,
     matching_commands,
     plugin_command_options,
     resolve_command,
 )
+from ouro.tui.workspace.composer.attachment_picker import AttachmentPicker
+from ouro.tui.workspace.composer.catalog import (
+    TuiCommandArgument,
+    argument_suggestion,
+    matching_arguments,
+)
 from ouro.tui.workspace.composer.input import Composer
-from ouro.tui.workspace.composer.popup import CommandPopup, PopupFooterToggle
+from ouro.tui.workspace.composer.popup import PopupFooterToggle
 from ouro.tui.workspace.composer.queue import queued_badge
 from ouro.tui.workspace.composer.session_picker import SessionPicker
 from ouro.tui.workspace.composer.skill_picker import SkillPicker
@@ -46,7 +48,7 @@ from ouro.tui.workspace.history_flow import HistoryFlow
 from ouro.tui.workspace.input_flow import InputFlow
 from ouro.tui.workspace.window import Window
 
-_CLEAR_WORKSPACE_HISTORY_ARGUMENT = "clear"
+CLEAR_WORKSPACE_HISTORY_ARGUMENT = "clear"
 
 
 @dataclass(eq=False, repr=False)
@@ -57,6 +59,14 @@ class CommandCompletion:
     dismissed: str | None = field(default=None, init=False)
     loading_models: bool = field(default=False, init=False)
     plugin_error: str | None = field(default=None, init=False)
+
+    def can_toggle(self, text: str) -> bool:
+        command, _ = resolve_command(text)
+        return bool(
+            command
+            and command.presence_toggle
+            and self.win.state.session.allows(command.capability)
+        )
 
     def menu_commands(self) -> tuple[tuple[Choice, MenuDestination | None], ...]:
         return tuple(
@@ -86,7 +96,7 @@ class CommandCompletion:
         command_context = composer.observe_command_change()
         if self.win.state.session.allows("submit"):
             self.inputs.remember_composer(
-                self.win.client.selection.session_id,
+                self.win.state.session.session_id,
                 composer.draft_content,
                 composer.context_element,
             )
@@ -119,11 +129,11 @@ class CommandCompletion:
             and (
                 self.loading_models
                 or not argument.strip()
-                or popup.argument_command is None
-                or not popup.argument_command.refresh_models
+                or self.win.choices.argument_command is None
+                or not self.win.choices.argument_command.refresh_models
             )
         ):
-            if not popup.display:
+            if self.win.choices.argument_command is None:
                 self.show_command_arguments(command_value)
             popup.set_loading(True)
             if not self.loading_models:
@@ -207,7 +217,6 @@ class CommandCompletion:
     def command_suggestion(
         self,
         composer: Composer,
-        popup: CommandPopup,
     ) -> str:
         command_text = composer.command_at_cursor()
         if command_text is None or composer.attachment_menu_open or command_text == self.dismissed:
@@ -217,14 +226,16 @@ class CommandCompletion:
             return ""
         if self.win.state.interaction.reply is not None:
             return ""
-        if (suggestion := popup.suggestion_for(command_text)) is not None:
+        if (suggestion := self.win.choices.suggestion_for(command_text)) is not None:
             return suggestion
         command = self.argument_command(name)
         if command is None or not command.takes_arguments:
             return ""
         arguments = matching_arguments(command, argument)
         selected_value = (
-            popup.selected_argument.value if popup.selected_argument is not None else None
+            self.win.choices.selected_argument.value
+            if self.win.choices.selected_argument is not None
+            else None
         )
         selected = next(
             (item for item in arguments if item.value == selected_value),
@@ -281,7 +292,7 @@ class CommandCompletion:
             self.win.close_attachment_menu()
             return
         context = composer.command_context()
-        session_id = self.win.client.selection.session_id
+        session_id = self.win.state.session.session_id
         if context is None and session_id is not None and composer.context_element is not None:
             self.inputs.set_input_drafts(self.inputs.drafts.finish_edit(session_id))
             self.inputs.interactions.sync_input_state(self.win.state.interaction.pending)
@@ -297,20 +308,24 @@ class CommandCompletion:
         composer.suggestion = ""
         self.win.surface.command_popup.hide()
 
-    def command_catalog(self) -> tuple[TuiCommand, ...]:
-        return (*TUI_COMMANDS, *(self.plugin_commands() or ()))
+    def command_catalog(self) -> tuple[Command, ...]:
+        return tuple(
+            c
+            for c in (*TUI_COMMANDS, *(self.plugin_commands() or ()))
+            if self.win.state.session.allows(c.capability)
+        )
 
-    def argument_command(self, name: str) -> TuiCommand | None:
+    def argument_command(self, name: str) -> Command | None:
         """Resolve the named command and load only its current choices."""
         command = command_named(name)
         if command is None:
             return command_named(name, self.plugin_commands() or ())
         return self.with_argument_options(command)
 
-    def with_argument_options(self, command: TuiCommand) -> TuiCommand:
+    def with_argument_options(self, command: Command) -> Command:
         return command.complete(self, command) if command.complete else command
 
-    def workspace_command(self, command: TuiCommand) -> TuiCommand:
+    def workspace_command(self, command: Command) -> Command:
         welcome = self.win.state.session.session_id is None
         return replace(
             command,
@@ -319,7 +334,7 @@ class CommandCompletion:
             freeform_arguments=welcome,
         )
 
-    def thinking_command(self, command: TuiCommand) -> TuiCommand:
+    def thinking_command(self, command: Command) -> Command:
         reasoning = self.win.state.status.reasoning
         if reasoning is None:
             return command
@@ -327,7 +342,7 @@ class CommandCompletion:
         hint = "[" + "|".join(option.value for option in options) + "]" if options else None
         return replace(command, argument_hint=hint, argument_options=options)
 
-    def model_command(self, command: TuiCommand) -> TuiCommand:
+    def model_command(self, command: Command) -> Command:
         options = tuple(
             TuiCommandArgument(
                 value=model.key,
@@ -362,7 +377,7 @@ class CommandCompletion:
     def workspace_arguments(self) -> tuple[TuiCommandArgument, ...]:
         recent_workspaces = (
             self.win.state.display.preferences.recent_workspaces
-            if self.win.client.selection.session_id is None
+            if self.win.state.session.session_id is None
             else ()
         )
         return (
@@ -371,7 +386,7 @@ class CommandCompletion:
                 for workspace in recent_workspaces
             ),
             TuiCommandArgument(
-                _CLEAR_WORKSPACE_HISTORY_ARGUMENT,
+                CLEAR_WORKSPACE_HISTORY_ARGUMENT,
                 "",
                 label="clear",
                 accent=self.win.theme.danger,
@@ -407,7 +422,7 @@ class CommandCompletion:
     def fork_arguments(self) -> tuple[TuiCommandArgument, ...]:
         """Build /fork targets through the same numbered user-message projection."""
 
-        if self.win.client.selection.session_id is None:
+        if self.win.state.session.session_id is None:
             return ()
         return (
             TuiCommandArgument(
@@ -433,7 +448,7 @@ class CommandCompletion:
             if not direct_only or entry.direct_user_input
         )
 
-    def plugin_commands(self) -> tuple[TuiCommand, ...] | None:
+    def plugin_commands(self) -> tuple[Command, ...] | None:
         if not self.win.client.started:
             return ()
         try:
@@ -470,7 +485,7 @@ class CommandCompletion:
     ) -> None:
         if picker is not self.win.reference_picker:
             return
-        selection = self.win.client.selection
+        selection = self.win.state.session
         revision = selection.revision
         composer = self.win.surface.composer
         query = composer.text
@@ -536,7 +551,7 @@ class CommandCompletion:
             if name == "@file":
                 root = Path(
                     self.win.state.session.workspace
-                    or self.win.client.selection.workspace
+                    or self.win.state.session.workspace
                     or Path.cwd()
                 )
                 picker = AttachmentPicker(root, len(draft.attachments))
@@ -554,7 +569,7 @@ class CommandCompletion:
         if picker.loading:
             return
         popup.show_arguments(
-            TuiCommand(name, f"No matching {picker.title}", "Reference files, skills or sessions"),
+            Command(name, f"No matching {picker.title}", "Reference files, skills or sessions"),
             picker.arguments(query, self.win.theme),
             query=query,
             heading=picker.heading,
@@ -566,7 +581,7 @@ class CommandCompletion:
 
     def on_composer_attachment_toggled(self, _message: Composer.AttachmentToggled) -> None:
         picker = self.win.reference_picker
-        argument = self.win.surface.command_popup.selected_argument
+        argument = self.win.choices.selected_argument
         if picker is not None and not picker.loading and argument is not None:
             try:
                 picker.toggle(argument.value)
@@ -578,13 +593,12 @@ class CommandCompletion:
         picker = self.win.reference_picker
         if picker is not None and picker.loading:
             return
-        popup = self.win.surface.command_popup
         composer = self.win.surface.composer
-        if popup.selected_command is not None:
-            composer.select_reference_command(popup.selected_command.name)
+        if self.win.choices.selected_command is not None:
+            composer.select_reference_command(self.win.choices.selected_command.name)
             self.show_attachment_menu()
             return
-        argument = popup.selected_argument
+        argument = self.win.choices.selected_argument
         if picker is None:
             return
         try:

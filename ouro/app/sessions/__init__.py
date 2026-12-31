@@ -116,12 +116,15 @@ class Sessions:
         return meta
 
     def update_ui(self, session_id: str, patch: SessionUiMetaPatch) -> SessionUiMeta:
-        ui = self.ledger.update_metadata(session_id, ui=patch).ui
-        self._metadata_changed(session_id)
-        if owner := self.get(session_id).side_owner:
+        updated = self.ledger.update_metadata(session_id, ui=patch)
+        self._ui_changed(updated)
+        return updated.ui
+
+    def _ui_changed(self, updated: SessionSnapshot) -> None:
+        self._metadata_changed(updated.meta.session_id)
+        if owner := updated.side_owner:
             with self.events.session(owner) as channel:
                 channel.publish("agents", {})
-        return ui
 
     def _metadata_changed(self, session_id: str, *, settings: bool = False) -> None:
         with self.events.session(session_id) as channel:
@@ -160,7 +163,7 @@ class Sessions:
         ):
             return TitleResult(updated, "session_title_update_deferred")
         if updated.ui.title_source == "generated":
-            self._metadata_changed(session_id)
+            self._ui_changed(updated)
         return TitleResult(updated)
 
     def archive(self, session_id: str, archived: bool = True) -> SessionUiMeta:

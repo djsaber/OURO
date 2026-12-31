@@ -7,7 +7,7 @@ from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice, display_sort_key
 from ouro.tui.workflows.context import WorkflowContext
-from ouro.tui.workflows.endpoints import EndpointWorkflows, _provider_choice, _sorted_providers
+from ouro.tui.workflows.endpoints import EndpointWorkflows, provider_choice, sorted_providers
 
 if TYPE_CHECKING:
     from ouro.tui.workflows.provider_forms import ProviderSetupProfile
@@ -302,9 +302,9 @@ class ProviderWorkflows:
 def _provider_catalog_choices(
     providers: Sequence[ProviderView], *, theme: TuiTheme = DEFAULT_TUI_THEME
 ) -> tuple[Choice, ...]:
-    ordered = _sorted_providers(providers)
+    ordered = sorted_providers(providers)
     return (
-        *(_provider_choice(provider, theme=theme) for provider in ordered),
+        *(provider_choice(provider, theme=theme) for provider in ordered),
         Choice("add-provider", "+ provider", search_alias="Add provider"),
     )
 

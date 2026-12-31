@@ -14,7 +14,7 @@ from textual.widgets import Label
 from ouro.tui.terminal.rendering import RangeSelectionOnly
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, theme_for
 from ouro.tui.workspace.conversation.history_models import ReasoningLayout
-from ouro.tui.workspace.conversation.renderer import ReasoningLines, _reasoning_label_text
+from ouro.tui.workspace.conversation.renderer import ReasoningLines, reasoning_label_text
 
 
 class ReasoningLabel(RangeSelectionOnly, Label):
@@ -156,7 +156,7 @@ class ReasoningView(RangeSelectionOnly, Vertical):
 
     def _render_live_label(self) -> None:
         self.label.set_content(
-            _reasoning_label_text(
+            reasoning_label_text(
                 "Thinking",
                 self._elapsed_seconds(),
                 expanded=self.expanded,
@@ -194,7 +194,7 @@ def _completed_reasoning_label(
     expanded: bool,
     theme: TuiTheme = DEFAULT_TUI_THEME,
 ) -> Text:
-    return _reasoning_label_text(
+    return reasoning_label_text(
         "Thought",
         duration_seconds,
         expanded=expanded,

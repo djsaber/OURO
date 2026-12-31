@@ -9,13 +9,14 @@ from ouro.tui.app import OuroTuiApp
 from ouro.tui.runtime.client import HostClient
 from ouro.tui.runtime.decoders import read_metrics
 from ouro.tui.ui.menu import ChoiceScreen
-from ouro.tui.ui.widgets import StatusLine
+from ouro.tui.ui.widgets import ActivityIndicator, StatusLine
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
     run_conversation,
     run_ready_app,
+    visible_label,
     wait_for_history_render,
     wait_for_menu_action,
     wait_for_screen,
@@ -113,7 +114,7 @@ async def test_tui_restores_history_and_observation_without_the_old_model(
             pilot,
             description="replacement model status",
         )
-        assert app.state.status.model == "default-model"
+        assert "default-model" in visible_label(app.query_one(ActivityIndicator))
         assert app.state.status.reasoning is not None
         assert (await app.client.sessions.session_view(session_id)).model_route == ("local/default")
 

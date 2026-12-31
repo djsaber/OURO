@@ -1,4 +1,4 @@
-_OURO_TUI_CSS = """
+OURO_TUI_CSS = """
     /* Geometry remains fixed here; the owning app injects every visual token
        from its complete TuiTheme so CSS and Rich rendering share one source. */
     $conversation-left-gutter: 1;

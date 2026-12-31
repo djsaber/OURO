@@ -24,7 +24,7 @@ from ouro.tui.terminal.theme import theme_for
 from ouro.tui.ui.editors import ConfirmationScreen
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workflows.tasks import TaskConfigurationScreen
-from ouro.tui.workspace.composer.catalog import resolve_command
+from ouro.tui.workspace.catalog import resolve_command
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.composer.popup import CommandPopup
 from ouro.tui.workspace.composer.queue import QueuedInputPanel
@@ -536,9 +536,11 @@ async def test_edit_scheduled_prompt_only_rewrites_the_open_session(tmp_path):
         await pilot.press("slash", *"edit", "enter")
         popup = app.query_one(CommandPopup)
         await wait_until(
-            lambda: popup.argument_command is not None, pilot, description="edit message menu"
+            lambda: popup.choices.argument_command is not None,
+            pilot,
+            description="edit message menu",
         )
-        option = popup.selected_argument
+        option = popup.choices.selected_argument
         assert option is not None and (option.value, option.description) == ("#1", "News summary")
 
         await pilot.press("enter")

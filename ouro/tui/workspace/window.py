@@ -48,6 +48,7 @@ from ouro.tui.workflows.model_choices import (
 )
 from ouro.tui.workspace.composer.attachment_picker import AttachmentPicker
 from ouro.tui.workspace.composer.input import Composer
+from ouro.tui.workspace.composer.popup import CommandChoices
 from ouro.tui.workspace.composer.session_picker import SessionPicker
 from ouro.tui.workspace.composer.skill_picker import SkillPicker
 from ouro.tui.workspace.composer.surface import WelcomePanel
@@ -93,6 +94,8 @@ class Window:
         default=None, init=False
     )
     surface: WelcomePanel = field(init=False)
+    choices: CommandChoices = field(default_factory=CommandChoices, init=False)
+    main: Vertical = field(init=False)
     header: BrandHeader = field(init=False)
     conversation: ConversationView = field(init=False)
     transcript: TranscriptState = field(default_factory=TranscriptState, init=False)
@@ -141,7 +144,7 @@ class Window:
             main_status=session.root_status,
             side_sessions=session.side_sessions,
         )
-        panel.display = bool(panel.visible_related_session_ids) or not self.transcript.welcome
+        panel.display = bool(session.nodes or session.side_sessions) or not self.transcript.welcome
         visible_session_id = visible_session_id or session.visible_id
         if visible_session_id is not None:
             panel.set_current_session(visible_session_id)
@@ -166,7 +169,7 @@ class Window:
             return False
         if self.state.session.projection is not None:
             return self.state.session.projection.session_id == session_id
-        return self.client.selection.session_id == session_id
+        return self.state.session.session_id == session_id
 
     def sync_composer_placeholder(self) -> None:
         """Project run and interaction state onto the composer hint."""
@@ -238,9 +241,8 @@ class Window:
         if not self.surface_available():
             return
         self.state.status.reasoning = state
-        self.state.status.model = status_model_label(state.model)
         status_line = self.surface.status_line
-        status_line.indicator.set_model(self.state.status.model)
+        status_line.indicator.set_model(status_model_label(state.model))
         status_line.set_context_budget(state.model.context_budget.input_tokens)
         if state.capability.activation == "unsupported" or state.effective.mode != "enabled":
             value, peak = None, False
@@ -252,16 +254,16 @@ class Window:
     async def refresh_reasoning_indicator(self) -> None:
         """Resolve configuration off the UI loop and apply only to its owning view."""
         read = self.status_runner.revision
-        revision = self.client.selection.revision
-        session_id = self.client.selection.session_id
+        revision = self.state.session.revision
+        session_id = self.state.session.session_id
         try:
             state = await self.client.session_reasoning()
         except ConfigError:
             state = None
         if (
             not self.surface_available()
-            or revision != self.client.selection.revision
-            or session_id != self.client.selection.session_id
+            or revision != self.state.session.revision
+            or session_id != self.state.session.session_id
             or self.status_runner.revision != read
         ):
             return
@@ -286,8 +288,8 @@ class Window:
         """Project current configuration without reloading conversation history."""
         if self.state.closing or not self.state.session.allows("configure"):
             return None
-        revision = self.client.selection.revision
-        session_id = self.client.selection.session_id
+        revision = self.state.session.revision
+        session_id = self.state.session.session_id
         try:
             result = await self.client.session_status()
         except Exception:  # noqa: BLE001 - isolate a failed status read from execution.
@@ -296,21 +298,22 @@ class Window:
         if (
             not self.surface_available()
             or not self.state.session.allows("configure")
-            or self.client.selection.revision != revision
-            or session_id != self.client.selection.session_id
+            or self.state.session.revision != revision
+            or session_id != self.state.session.session_id
         ):
             return None
         return result
 
     def apply_approval_status(self, mode: SessionApprovalMode, *, unattended: bool) -> None:
-        self.state.session.approval_mode = mode
-        self.state.session.unattended = unattended
+        if self.state.session.allows("configure"):
+            self.state.session.approval_mode = mode
+            self.state.session.unattended = unattended
         self.surface.status_line.indicator.set_approval_mode(
             mode, unattended=unattended, interactive=self.state.session.allows("configure")
         )
 
     def apply_session_status(self, result: SessionStatus | None) -> None:
-        if result is None:
+        if result is None or not self.state.session.allows("configure"):
             return
         state, statuses, approval, unattended = result
         status_line = self.surface.status_line
@@ -372,7 +375,8 @@ class Window:
 
     def apply_welcome_mode(self, enabled: bool) -> None:
         self.header.display = not enabled
-        self.app.query_one("#main", Vertical).set_class(enabled, "welcome-page")
+        self.transcript.welcome = enabled
+        self.main.set_class(enabled, "welcome-page")
         self.surface.set_welcome_mode(enabled)
         self.sync_session_navigation_panel()
 
@@ -415,7 +419,7 @@ class Window:
             return
         requested = "system" if self.full_refresh else "usage"
         self.full_refresh = False
-        revision = self.client.selection.revision
+        revision = self.state.session.revision
         previous = self.state.status.system
         try:
             if requested == "system":
@@ -424,7 +428,7 @@ class Window:
                 usage = await self.client.sessions.usage_summary()
                 status = project_usage_system_status(self.state.status.system, usage)
         except Exception as exc:  # noqa: BLE001 - retain the last valid Host projection.
-            if self.welcome_status_visible() and revision == self.client.selection.revision:
+            if self.welcome_status_visible() and revision == self.state.session.revision:
                 self.app.notify(
                     f"Could not refresh {requested} status: {exc}",
                     severity="warning",
@@ -433,7 +437,7 @@ class Window:
             return
         if not self.welcome_status_visible():
             return
-        if revision != self.client.selection.revision:
+        if revision != self.state.session.revision:
             return
         if requested == "system" and previous != self.state.status.system:
             self.full_refresh = True
@@ -569,30 +573,24 @@ class Window:
         read_only = not session_state.allows("configure")
         agent_name = None if agent is None else agent.nickname or agent.agent_name
         session_state.title = agent_name if agent_name is not None else session.title
-        if session.model_route is not None:
-            self.state.status.model = _model_display_name(
-                session.model_route,
-                self.state.status.models,
-            )
         self.header.set_context(
             session_title=session_state.title,
             session_detail=agent.task_description if agent else None,
             workspace=session.workspace or session_state.workspace,
         )
         status_line = self.surface.status_line
-        status_line.indicator.set_model(self.state.status.model)
-        status_line.set_context_budget(
-            loaded.reasoning_state.model.context_budget.input_tokens
-            if loaded.reasoning_state is not None
-            else None
-        )
+        if loaded.reasoning_state is None:
+            status_line.indicator.set_model(
+                _model_display_name(session.model_route or "", self.state.status.models)
+            )
+        self.show_reasoning(loaded.reasoning_state)
         status_line.indicator.set_subagent(
             subagent_task_status(agent) if read_only and agent else None
         )
         status_line.indicator.set_session_controls(
             () if read_only else tuple(status.label for status in loaded.session_controls)
         )
-        self.apply_approval_status(loaded.approval_mode, unattended=loaded.unattended)
+        self.apply_approval_status(session.approval_mode, unattended=session.unattended)
 
     def modal_open(self) -> bool:
         return len(self.app.screen_stack) > 1

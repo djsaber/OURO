@@ -24,7 +24,7 @@ from ouro.tui.terminal.presentation import (
 )
 from ouro.tui.terminal.rendering import RangeSelectionOnly
 from ouro.tui.terminal.theme import TuiTheme, label_text, theme_for
-from ouro.tui.terminal.wrapping import _SINGLE_LINE_TRANSLATION
+from ouro.tui.terminal.wrapping import SINGLE_LINE_TRANSLATION
 from ouro.tui.workspace.conversation.history import ToolNavigationRequested
 
 _SUBAGENT_ACTIVITY_LABELS = {
@@ -59,7 +59,7 @@ class ToolActivityRow(RangeSelectionOnly, Static):
         run_id: str | None,
         agent: AgentTreeNode | None = None,
     ) -> None:
-        clickable = _tool_is_clickable(tool, run_id=run_id)
+        clickable = tool.agent_link(run_id)
         super().__init__(classes="tool-row clickable" if clickable else "tool-row")
         self._clickable = clickable
         self._hovered = False
@@ -98,7 +98,7 @@ class ToolActivityRow(RangeSelectionOnly, Static):
         self._tool = tool
         self._prepared_text = None
         self.tool_call_id = tool.id
-        clickable = _tool_is_clickable(tool, run_id=self.run_id)
+        clickable = tool.agent_link(self.run_id)
         if clickable != self._clickable:
             self._clickable = clickable
             self.set_class(clickable, "clickable")
@@ -160,13 +160,7 @@ class ToolActivityRow(RangeSelectionOnly, Static):
 
     def on_click(self, event: events.Click) -> None:
         if event.button == 1 and self.run_id is not None and self._clickable:
-            self.post_message(
-                ToolNavigationRequested(
-                    parent_run_id=self.run_id,
-                    parent_tool_call_id=self.tool_call_id,
-                    parent_batch_id=self._tool.batch_id,
-                )
-            )
+            self.post_message(ToolNavigationRequested(self.run_id, self._tool))
             event.stop()
 
     def _render_tool(self, *, layout: bool = True) -> None:
@@ -187,7 +181,7 @@ class ToolActivityRow(RangeSelectionOnly, Static):
         )
 
 
-def _tool_activity_text(
+def tool_activity_text(
     tool: RuntimeToolCallActivity,
     *,
     frame: int,
@@ -295,7 +289,7 @@ def _render_tool_text(
     separator = theme.inline_separator
     duration = f"{separator}{elapsed_label}" if elapsed_label and elapsed_label != "0ms" else ""
     if tool.status == "streaming" and tool.argument_stream_tail:
-        tail = tool.argument_stream_tail.translate(_SINGLE_LINE_TRANSLATION)
+        tail = tool.argument_stream_tail.translate(SINGLE_LINE_TRANSLATION)
         if stream_width is not None:
             available = max(0, stream_width - text.cell_len - cell_len(separator + duration))
             _, tail = split_text(tail, max(0, cell_len(tail) - available))
@@ -306,10 +300,6 @@ def _render_tool_text(
         text.truncate(stream_width)
     text.append_text(prepared[1])
     return theme.highlight_text(text) if highlighted else text
-
-
-def _tool_is_clickable(tool: RuntimeToolCallActivity, *, run_id: str | None) -> bool:
-    return run_id is not None and tool.opens_agent
 
 
 def _subagent_identity(agent: AgentTreeNode, *, theme: TuiTheme) -> str:

@@ -187,11 +187,10 @@ class Workspace:
         composer = self.win.surface.composer
         with self.win.app.batch_update():
             composer.display = True
-            composer.disabled = not self.win.state.session.allows("submit")
+            composer.disabled = False
             await self.win.app.pop_screen()
             self.win.state.starting = False
-            if self.win.state.session.allows("submit"):
-                composer.focus()
+            self.interactions.sync_input_state(self.win.state.interaction.pending, focus=True)
         if session_load_error is not None:
             self.sessions.show_session_load_error(*session_load_error)
 
@@ -199,9 +198,8 @@ class Workspace:
         self.win.state.status.system = bootstrap.system_status
         self.win.render_welcome()
         self.win.state.status.models = bootstrap.models
-        self.win.state.status.model = status_model_label(bootstrap.current_model)
         status_line = self.win.surface.status_line
-        status_line.indicator.set_model(self.win.state.status.model)
+        status_line.indicator.set_model(status_model_label(bootstrap.current_model))
         status_line.indicator.set_activity("idle")
 
     def show_warnings(self) -> None:

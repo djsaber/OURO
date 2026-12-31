@@ -92,7 +92,7 @@ async def test_stream_refresh_preserves_pointer_focus_and_terminal_blur(
         assert composer.text == "unsent draft"
 
 
-@pytest.mark.parametrize("operation", ["_block_starts", "_render_entry_requests"])
+@pytest.mark.parametrize("operation", ["_block_starts", "render_entry_requests"])
 async def test_session_dispatches_input_while_stream_rendering_is_pending(
     window_client, tmp_path, monkeypatch, operation
 ):

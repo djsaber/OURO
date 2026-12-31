@@ -9,7 +9,7 @@ from ouro.kernel.reasoning import ReasoningRequest
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.widgets import ActivityIndicator
-from ouro.tui.workspace.composer.catalog import command_named
+from ouro.tui.workspace.catalog import command_named
 from ouro.tui.workspace.composer.input import Composer
 from tests.tui.helpers import current_menu, run_ready_app, seed_history, visible_label
 from tests.tui.helpers import wait_for_screen as _wait_for_screen

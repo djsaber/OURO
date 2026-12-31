@@ -121,14 +121,14 @@ async def test_first_disclosure_keeps_old_frame_and_accepts_input(disclosure, mo
             )
         old_lines = list(history.buffer.lines)
         entered, release = Event(), Event()
-        render = history_module._render_entry_requests
+        render = history_module.render_entry_requests
 
         def held(requests, **kwargs):
             entered.set()
             assert release.wait(10)
             return render(requests, **kwargs)
 
-        monkeypatch.setattr(history_module, "_render_entry_requests", held)
+        monkeypatch.setattr(history_module, "render_entry_requests", held)
         change = asyncio.create_task(
             history.toggle_trace(7) if disclosure == "trace" else history.toggle_reasoning(0)
         )
@@ -564,7 +564,7 @@ async def test_completion_publishes_fold_and_summary_together(monkeypatch):
 
     app = TraceApp()
     started, release = Event(), Event()
-    render = history_module._render_entry_requests
+    render = history_module.render_entry_requests
 
     def blocked_render(*args, **kwargs):
         started.set()
@@ -576,7 +576,7 @@ async def test_completion_publishes_fold_and_summary_together(monkeypatch):
         entries = trace_entries()
         await history.load(entries[:-1])
         before = history.rendered_text
-        monkeypatch.setattr(history_module, "_render_entry_requests", blocked_render)
+        monkeypatch.setattr(history_module, "render_entry_requests", blocked_render)
         try:
             history.append_many((entries[-1], TranscriptEntry(kind="notice", text="Done")))
             async with asyncio.timeout(5):

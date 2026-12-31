@@ -19,7 +19,7 @@ from ouro.tui.runtime.client import HostClient
 from ouro.tui.terminal.driver import terminal_driver, write_system_clipboard
 from ouro.tui.terminal.rendering import HostScreen
 from ouro.tui.terminal.startup import TerminalStartup, startup_driver, startup_screen_class
-from ouro.tui.terminal.styles import _OURO_TUI_CSS, MENU_CSS
+from ouro.tui.terminal.styles import MENU_CSS, OURO_TUI_CSS
 from ouro.tui.terminal.theme import TuiTheme
 from ouro.tui.ui.menu_parts import MenuDestination
 from ouro.tui.ui.widgets import ActivityIndicator, BrandHeader
@@ -28,11 +28,11 @@ from ouro.tui.workspace.composer.input import COMPOSER_MAX_HEIGHT, COMPOSER_MIN_
 from ouro.tui.workspace.composer.popup import (
     COMMAND_POPUP_MAX_HEIGHT,
     COMMAND_POPUP_MIN_HEIGHT,
-    CommandPopup,
 )
 from ouro.tui.workspace.composer.surface import WelcomePanel
 from ouro.tui.workspace.conversation.history import MessageSourceRequested, ToolNavigationRequested
 from ouro.tui.workspace.conversation.view import ConversationView
+from ouro.tui.workspace.interactions import ReplyChanged
 from ouro.tui.workspace.interactions.approval import (
     INTERACTION_PANEL_MAX_HEIGHT,
     INTERACTION_PANEL_MIN_HEIGHT,
@@ -63,7 +63,7 @@ class OuroTuiApp(App[int]):
     TITLE = "OURO"
     SUB_TITLE = "Agent"
     ENABLE_COMMAND_PALETTE = False
-    CSS = _OURO_TUI_CSS + MENU_CSS
+    CSS = OURO_TUI_CSS + MENU_CSS
     BINDINGS = [
         _key("ctrl+n", "new_session", "New session", "Ctrl+N"),
         _key("ctrl+o", "menu('sessions')", "Sessions", "Ctrl+O"),
@@ -152,17 +152,19 @@ class OuroTuiApp(App[int]):
         header.display = False
         self.window.header = header
         yield header
-        with Vertical(id="main"):
+        self.window.main = Vertical(id="main")
+        with self.window.main:
             self.window.conversation = ConversationView(
                 transcript=self.window.transcript,
+                on_content=lambda: self.window.apply_welcome_mode(False),
                 reasoning_expanded=self.state.display.preferences.reasoning_expanded,
-                show_harness_messages=self.state.display.preferences.show_harness_messages,
                 collapse_traces=self.state.display.preferences.collapse_traces,
-                welcome_state_changed=self.window.apply_welcome_mode,
             )
             yield self.window.conversation
             self.input_surface = self.window.surface = WelcomePanel(
-                interaction=self.state.interaction, welcome_style=self.window.welcome_style
+                interaction=self.state.interaction,
+                choices=self.window.choices,
+                welcome_style=self.window.welcome_style,
             )
             yield self.input_surface
 
@@ -185,13 +187,13 @@ class OuroTuiApp(App[int]):
 
     async def on_mount(self) -> None:
         await self.push_screen(self.startup_screen)
-        composer = self.query_one(Composer)
-        popup = self.query_one(CommandPopup)
+        composer = self.window.surface.composer
         composer.set_suggestion_resolver(
-            lambda: self.workspace.completion.command_suggestion(composer, popup)
+            lambda: self.workspace.completion.command_suggestion(composer)
         )
+        composer.can_toggle = self.workspace.completion.can_toggle
         composer.command_matches = partial(self.workspace.completion.matches_command, composer)
-        composer.command_session_id = lambda: self.client.selection.session_id
+        composer.command_session_id = lambda: self.state.session.session_id
         composer.disabled = True
         _worker: Worker[None] = self.run_worker(
             self.workspace.start_application, name="tui-start", exclusive=True
@@ -316,23 +318,21 @@ class OuroTuiApp(App[int]):
 
     @on(InteractionBar.Decision)
     @on(AskUserPanel.Completed)
-    @on(AskUserPanel.FreeformRequested)
+    @on(ReplyChanged)
     @on(ReviewPanel.Completed)
-    @on(ReviewPanel.FeedbackRequested)
     def _interaction_event(
         self,
         message: InteractionBar.Decision
         | AskUserPanel.Completed
-        | AskUserPanel.FreeformRequested
-        | ReviewPanel.Completed
-        | ReviewPanel.FeedbackRequested,
+        | ReplyChanged
+        | ReviewPanel.Completed,
     ) -> None:
         if isinstance(message, InteractionBar.Decision):
             self.workspace.interactions.on_interaction_bar_decision(message)
         elif isinstance(message, (AskUserPanel.Completed, ReviewPanel.Completed)):
             self.workspace.interactions.submit_answer(message)
         else:
-            self.workspace.interactions.request_reply()
+            self.workspace.interactions.request_reply(message)
 
     @on(SessionNavigationPanel.NavigationRequested)
     @on(MessageSourceRequested)

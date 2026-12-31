@@ -26,8 +26,8 @@ from ouro.tui.ui.form import FieldSpec, FormScreen, SaveAction, positive_float, 
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.model_choices import (
-    _RUNTIME_MODEL,
     REASONING_REQUESTS,
+    RUNTIME_MODEL,
     ModelSourceMenu,
     reasoning_value,
 )
@@ -54,11 +54,11 @@ class CompactionConfigurationScreen(FormScreen[CompactionConfig]):
             if config.model.use_default_model
             else f"{config.model.provider_id}/{config.model.endpoint_id}"
             if config.model.has_dedicated_endpoint
-            else _RUNTIME_MODEL
+            else RUNTIME_MODEL
         )
         self._model_menu = ModelSourceMenu(
             models,
-            conversation=Choice(_RUNTIME_MODEL, "Conversation model", group="MODEL SOURCE"),
+            conversation=Choice(RUNTIME_MODEL, "Conversation model", group="MODEL SOURCE"),
             theme=theme,
         )
         reasoning = reasoning_value(config.model.reasoning)
@@ -126,7 +126,7 @@ class CompactionConfigurationScreen(FormScreen[CompactionConfig]):
             self.values["compaction-max-output"], "Max output tokens"
         )
         provider, _, endpoint = (
-            model.partition("/") if model not in (DEFAULT_MODEL, _RUNTIME_MODEL) else ("", "", "")
+            model.partition("/") if model not in (DEFAULT_MODEL, RUNTIME_MODEL) else ("", "", "")
         )
         return CompactionConfig(
             strategy_id=strategy,

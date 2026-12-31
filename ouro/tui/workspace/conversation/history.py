@@ -23,10 +23,10 @@ from ouro.tui.workspace.conversation.history_models import (
 )
 from ouro.tui.workspace.conversation.layout import HistoryRenderer
 from ouro.tui.workspace.conversation.renderer import (
-    _HISTORY_ACTION,
-    _LABEL_ACTION,
-    _apply_selection_style,
-    _highlight_message_row,
+    HISTORY_ACTION,
+    LABEL_ACTION,
+    apply_selection_style,
+    highlight_message_row,
 )
 
 
@@ -39,15 +39,13 @@ class MessageSourceRequested(Message):
 
 
 class ToolNavigationRequested(Message):
-    """A SpawnAgent tool presentation requested its durable child Session."""
+    """Navigate from a tool result to a delegated conversation."""
 
-    def __init__(
-        self, *, parent_run_id: str, parent_tool_call_id: str, parent_batch_id: str | None = None
-    ) -> None:
+    def __init__(self, run_id: str, tool: RuntimeToolCallActivity) -> None:
         super().__init__()
-        self.parent_run_id = parent_run_id
-        self.parent_tool_call_id = parent_tool_call_id
-        self.parent_batch_id = parent_batch_id
+        self.parent_run_id = run_id
+        self.parent_tool_call_id = tool.id
+        self.parent_batch_id = tool.batch_id
 
 
 class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
@@ -150,13 +148,11 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         if hovered is not None and self.buffer.entry_at_row(source_y) == hovered:
             kind = self.buffer.items[hovered].kind
             if kind in {"assistant", "user", "harness", "command"}:
-                line = _highlight_message_row(
-                    line, label=self._label_hovered, theme=theme_for(self)
-                )
+                line = highlight_message_row(line, label=self._label_hovered, theme=theme_for(self))
         line = line.apply_style(self.rich_style)
         selection = self.text_selection
         if selection is not None and (span := selection.get_span(source_y)) is not None:
-            line = _apply_selection_style(
+            line = apply_selection_style(
                 line,
                 *span,
                 self.screen.get_component_rich_style("screen--selection", partial=True),
@@ -172,7 +168,7 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
 
     def _action_entry(self, event: events.MouseEvent) -> int | None:
         """Resolve a marked cell against the currently displayed row geometry."""
-        if event.style is None or not event.style.meta.get(_HISTORY_ACTION):
+        if event.style is None or not event.style.meta.get(HISTORY_ACTION):
             return None
         offset = event.get_content_offset(self)
         if offset is None:
@@ -188,7 +184,7 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         entry_index = self._action_entry(event)
         if entry_index is not None:
             entry = self.buffer.items[entry_index]
-            if event.style.meta.get(_HISTORY_ACTION) == _LABEL_ACTION and entry.message_source:
+            if event.style.meta.get(HISTORY_ACTION) == LABEL_ACTION and entry.message_source:
                 # Textual also emits a click when a drag ends on the same widget.
                 if self.text_selection is None:
                     self.post_message(MessageSourceRequested(entry.message_source))
@@ -196,14 +192,8 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
                 self.post_message(self.ToggleTraceRequested(entry_index))
             elif entry.kind == "assistant":
                 self.post_message(self.ToggleReasoningRequested(entry_index))
-            elif entry.tool is not None and entry.run_id is not None:
-                self.post_message(
-                    ToolNavigationRequested(
-                        parent_run_id=entry.run_id,
-                        parent_tool_call_id=entry.tool.id,
-                        parent_batch_id=entry.tool.batch_id,
-                    )
-                )
+            elif entry.tool and entry.run_id and entry.tool.agent_link(entry.run_id):
+                self.post_message(ToolNavigationRequested(entry.run_id, entry.tool))
             else:
                 return
             event.stop()
@@ -224,8 +214,8 @@ class ConversationHistory(RangeSelectionOnly, ScrollView, can_focus=False):
         self.post_message(MessageCopyRequested(entry.text))
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
-        action = event.style.meta.get(_HISTORY_ACTION) if event.style else None
-        self._set_hovered_entry(self._action_entry(event), label=action == _LABEL_ACTION)
+        action = event.style.meta.get(HISTORY_ACTION) if event.style else None
+        self._set_hovered_entry(self._action_entry(event), label=action == LABEL_ACTION)
 
     def on_leave(self, _event: events.Leave) -> None:
         self._set_hovered_entry(None)

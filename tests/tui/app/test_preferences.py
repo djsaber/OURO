@@ -67,10 +67,10 @@ async def test_thought_display_command_applies_to_history_and_live_output_and_pe
         await pilot.press("slash", *"thoughts", "enter")
         await pilot.pause()
         popup = app.query_one(CommandPopup)
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/thoughts"
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == "expand"
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/thoughts"
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == "expand"
 
         await pilot.press("enter")
         await _wait_until(
@@ -309,7 +309,7 @@ async def test_theme_loading_ends_after_history_reaches_the_new_theme(
         options.highlighted = options.get_option_index("blossom")
         entered = threading.Event()
         release = threading.Event()
-        render_entries = conversation_history._render_entry_requests
+        render_entries = conversation_history.render_entry_requests
         event_loop_thread = threading.get_ident()
 
         def blocking_render(*args, **kwargs):
@@ -320,7 +320,7 @@ async def test_theme_loading_ends_after_history_reaches_the_new_theme(
 
         monkeypatch.setattr(
             conversation_history,
-            "_render_entry_requests",
+            "render_entry_requests",
             blocking_render,
         )
         try:

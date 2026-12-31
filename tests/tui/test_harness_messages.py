@@ -10,7 +10,6 @@ from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.transcript import project_transcript_entries
-from ouro.tui.workspace.conversation.view import ConversationView
 from tests.tui.helpers import (
     attachment_history,
     choose_menu,
@@ -85,7 +84,7 @@ async def test_settings_toggle_refreshes_visible_session_and_survives_navigation
         assert app.screen is menu
         assert app.client.selection.session_id == controlled_id
         assert app.state.session.visible_id == target_id
-        assert app.query_one(Composer).disabled is (session_kind == "subagent")
+        assert app.query_one(Composer).attachments_enabled is (session_kind != "subagent")
         assert TuiPreferencesStore(tmp_path, themes=TUI_THEMES).load().show_harness_messages
         await pilot.press("escape", "escape")
         for session_id in (root_id, child_id, task.session_id, target_id):
@@ -117,7 +116,6 @@ async def test_failed_preference_save_keeps_harness_visibility_unchanged(
         monkeypatch.setattr(app.state.display.store, "save", fail_save)
         assert not await app.workspace.sessions.set_harness_messages(True)
         assert not app.state.display.preferences.show_harness_messages
-        assert not app.query_one(ConversationView).show_harness_messages
 
 
 async def test_closing_menu_does_not_interrupt_harness_preference_commit(
@@ -146,7 +144,7 @@ async def test_closing_menu_does_not_interrupt_harness_preference_commit(
         finally:
             release.set()
         await wait_until(
-            lambda: app.query_one(ConversationView).show_harness_messages,
+            lambda: app.state.display.preferences.show_harness_messages,
             pilot,
             description="preference applied after closing menu",
         )

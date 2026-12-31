@@ -1,12 +1,14 @@
-from ouro.tui.workspace.composer.catalog import (
+from ouro.tui.workspace.catalog import (
     REFERENCE_COMMANDS,
     TUI_COMMANDS,
+    matching_commands,
+    resolve_command,
+)
+from ouro.tui.workspace.composer.catalog import (
     TuiCommand,
     TuiCommandArgument,
     argument_suggestion,
     matching_arguments,
-    matching_commands,
-    resolve_command,
 )
 
 

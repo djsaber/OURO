@@ -24,7 +24,7 @@ class EndpointWorkflows:
             self._ui.notify_error(exc, title="Could not load providers")
             return
         if action == "add":
-            providers = _sorted_providers(catalog.providers)
+            providers = sorted_providers(catalog.providers)
             if not providers:
                 return
             providers_by_id = {provider.provider_id: provider for provider in providers}
@@ -37,8 +37,8 @@ class EndpointWorkflows:
                         {provider.provider_id: provider for provider in refreshed.providers}
                     )
                     return tuple(
-                        _provider_choice(provider, theme=self._ui.theme())
-                        for provider in _sorted_providers(tuple(providers_by_id.values()))
+                        provider_choice(provider, theme=self._ui.theme())
+                        for provider in sorted_providers(tuple(providers_by_id.values()))
                     )
                 return None
 
@@ -50,7 +50,7 @@ class EndpointWorkflows:
                 title=self._ui.theme().inline_separator.join(("ADD ENDPOINT", "PROVIDER")),
                 placeholder="Choose a provider…",
                 choices=tuple(
-                    _provider_choice(provider, theme=self._ui.theme()) for provider in providers
+                    provider_choice(provider, theme=self._ui.theme()) for provider in providers
                 ),
                 on_select=select_provider,
                 on_refresh=refresh_provider_choices,
@@ -285,7 +285,7 @@ class EndpointWorkflows:
         return False
 
 
-def _provider_choice(provider: ProviderView, *, theme: TuiTheme = DEFAULT_TUI_THEME) -> Choice:
+def provider_choice(provider: ProviderView, *, theme: TuiTheme = DEFAULT_TUI_THEME) -> Choice:
     return Choice(
         provider.provider_id,
         provider.display_name,
@@ -429,7 +429,7 @@ def _is_global_default_endpoint(provider: ProviderView, endpoint: ProviderEndpoi
     return provider.default and provider.default_endpoint == endpoint.endpoint_id
 
 
-def _sorted_providers(providers: Sequence[ProviderView]) -> tuple[ProviderView, ...]:
+def sorted_providers(providers: Sequence[ProviderView]) -> tuple[ProviderView, ...]:
     return tuple(
         sorted(
             providers,
@@ -445,6 +445,6 @@ def _endpoint_routes(
 ) -> dict[str, tuple[ProviderView, ProviderEndpointView]]:
     return {
         f"{provider.provider_id}/{endpoint.endpoint_id}": (provider, endpoint)
-        for provider in _sorted_providers(providers)
+        for provider in sorted_providers(providers)
         for endpoint in _sorted_endpoints(provider.endpoints)
     }

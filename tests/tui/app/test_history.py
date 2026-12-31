@@ -236,7 +236,8 @@ async def test_reloaded_history_renders_identically_to_streamed_output(
         conversation = app.query_one(ConversationView)
         await conversation.load_transcript(
             project_transcript_entries(
-                (question,), show_harness_messages=conversation.show_harness_messages
+                (question,),
+                show_harness_messages=app.state.display.preferences.show_harness_messages,
             )
         )
         for index, fragment in enumerate(fragments):

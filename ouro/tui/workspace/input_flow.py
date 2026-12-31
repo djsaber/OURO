@@ -115,11 +115,11 @@ class InputFlow:
         composer = self.win.surface.composer
         composer.load_input(
             content,
-            context_element=self.drafts.context_for(self.win.client.selection.session_id),
+            context_element=self.drafts.context_for(self.win.state.session.session_id),
         )
         composer.focus()
 
-    async def restore_input_draft(self, session_id: str | None, *, retain: bool = False) -> None:
+    def restore_input_draft(self, session_id: str | None, *, retain: bool = False) -> None:
         self.win.close_attachment_menu()
         self.win.surface.composer.bind_history(session_id)
         command = (
@@ -151,24 +151,28 @@ class InputFlow:
         display(draft)
         if all(ref.package is not None for ref in draft.skills):
             return
-        revision = self.win.client.selection.revision
-        try:
-            bound, problems = await self.win.client.config.resolve_draft_skills(draft)
-        except Exception as exc:  # noqa: BLE001 - preserve the draft if discovery fails.
-            bound, problems = draft, [str(exc)]
-        if (
-            revision != self.win.client.selection.revision
-            or composer.draft_content != draft
-            or composer.attachment_menu_open
-        ):
-            return
-        if bound != draft:
-            self.remember_composer(session_id, bound, context)
-            display(bound)
-        if problems:
-            self.win.app.notify(
-                "\n".join(problems), title="Skill references", severity="warning", markup=False
-            )
+        revision = self.win.state.session.revision
+
+        async def resolve() -> None:
+            try:
+                bound, problems = await self.win.client.config.resolve_draft_skills(draft)
+            except Exception as exc:  # noqa: BLE001 - preserve the draft if discovery fails.
+                bound, problems = draft, [str(exc)]
+            if (
+                revision != self.win.state.session.revision
+                or composer.draft_content != draft
+                or composer.attachment_menu_open
+            ):
+                return
+            if bound != draft:
+                self.remember_composer(session_id, bound, context)
+                display(bound)
+            if problems:
+                self.win.app.notify(
+                    "\n".join(problems), title="Skill references", severity="warning", markup=False
+                )
+
+        self.win.start(resolve, group="draft-skills", exclusive=True)
 
     def remember_composer(
         self, session_id: str | None, content: InputContent, context: ContextElement | None
@@ -180,15 +184,15 @@ class InputFlow:
 
     def remember_input_draft(self, session_id: str | None, content: InputContent) -> None:
         drafts = self.drafts.remember(session_id, content)
-        if session_id is None and self.win.client.selection.session_id is None:
+        if session_id is None and self.win.state.session.session_id is None:
             drafts = drafts.model_copy(
-                update={"welcome_workspace": self.win.client.selection.workspace}
+                update={"welcome_workspace": self.win.state.session.workspace}
             )
         self.set_input_drafts(drafts)
 
     def remember_draft_configuration(self) -> None:
         if (
-            self.win.client.selection.session_id is None
+            self.win.state.session.session_id is None
             and self.win.state.display.preferences.input_draft_memory_enabled
         ):
             self.set_input_drafts(
@@ -276,13 +280,13 @@ class InputFlow:
             sessions=tuple(
                 draft
                 for draft in self.drafts.sessions
-                if draft.session_id == self.win.client.selection.session_id
+                if draft.session_id == self.win.state.session.session_id
                 and self.win.state.session.allows("submit")
             ),
         )
         if self.win.state.session.allows("submit") and self.win.surface_available():
             drafts = drafts.remember(
-                self.win.client.selection.session_id, self.win.surface.composer.draft_content
+                self.win.state.session.session_id, self.win.surface.composer.draft_content
             )
         self.set_input_drafts(drafts, force_persist=True)
         self.remember_draft_configuration()
@@ -324,7 +328,7 @@ class InputFlow:
     async def prompt_provider_setup(self) -> None:
         await self.add_provider()
         models = await self.win.refresh_models()
-        if models and not self.win.state.status.model:
+        if models and not self.win.state.session.model_route:
             self.win.app.notify("Select a model with /model before sending your draft")
 
     def submit_run(
@@ -336,7 +340,7 @@ class InputFlow:
     ) -> None:
         if not self.win.state.session.allows("submit"):
             return
-        origin = self.win.client.selection.session_id
+        origin = self.win.state.session.session_id
         if context is not None and context.previous_draft.session_id != origin:
             self.win.app.notify(
                 "Conversation history changed. Select the message again.", severity="warning"
@@ -345,7 +349,7 @@ class InputFlow:
         drafts, pending = self.drafts.begin_submission(
             content,
             session_id=origin,
-            workspace=self.win.client.selection.workspace,
+            workspace=self.win.state.session.workspace,
             context=context,
         )
         self.set_input_drafts(drafts)
@@ -353,7 +357,7 @@ class InputFlow:
             self.edit_draft(drafts.content_for(origin))
         self.interactions.sync_input_state(self.win.state.interaction.pending)
         self.win.start(
-            partial(self.run_prompt, pending, queue_mode, self.win.client.selection.revision),
+            partial(self.run_prompt, pending, queue_mode, self.win.state.session.revision),
             group="run",
         )
 
@@ -363,7 +367,7 @@ class InputFlow:
         # Commands serialize changes of model or destination. Waiting for the Run must
         # leave this lock free so the user can queue or steer another input.
         session_state = self.win.state.session
-        selection = self.win.client.selection
+        selection = self.win.state.session
         with self.win.surface.status_line.indicator.pending_operation():
             async with self.win.state.interaction.submission_lock:
                 if not self.drafts.has_pending(pending.input_id):
@@ -375,7 +379,7 @@ class InputFlow:
                     )
                     return
                 welcome_on_failure = bool(self.win.transcript.welcome)
-                self.win.conversation.set_welcome_mode(False)
+                self.win.apply_welcome_mode(False)
                 if not self.win.has_active_run():
                     self.win.surface.status_line.indicator.set_activity("queued")
         accepted = False
@@ -433,7 +437,7 @@ class InputFlow:
                 await self.restore_unsent_input(pending, session_id)
             if revision == selection.revision and selection.session_id == session_id:
                 if not accepted and welcome_on_failure:
-                    self.win.conversation.set_welcome_mode(True)
+                    self.win.apply_welcome_mode(True)
                 self.win.surface.status_line.indicator.set_activity("failed")
                 if isinstance(exc, NoInputModels):
                     self.win.start(
@@ -444,7 +448,7 @@ class InputFlow:
     async def restore_unsent_input(self, content: InputContent, session_id: str | None) -> bool:
         async with self.win.state.session.surface_lock:
             editable = (
-                self.win.client.selection.session_id == session_id
+                self.win.state.session.session_id == session_id
                 and self.win.state.session.allows("submit")
             )
             current = (
@@ -465,7 +469,7 @@ class InputFlow:
         session_state = self.win.state.session
         if not self.win.surface_available():
             return
-        session_id = session_id or self.win.client.selection.session_id
+        session_id = session_id or self.win.state.session.session_id
         if session_id is None:
             self.win.set_queue(())
             return
@@ -525,13 +529,13 @@ class InputFlow:
                 and not composer.read_only
                 and not composer.import_pending
             ):
-                revision = self.win.client.selection.revision
+                revision = self.win.state.session.revision
                 paths = await asyncio.to_thread(pasted_files, event.text)
                 if paths:
                     if not composer.consume_paste(event):
                         return True
                     if (
-                        revision != self.win.client.selection.revision
+                        revision != self.win.state.session.revision
                         or not self.win.surface_available()
                         or len(self.win.app.screen_stack) != 1
                         or not self.win.state.session.allows("submit")
@@ -551,7 +555,7 @@ class InputFlow:
         return False
 
     async def reference_files(self, paths: tuple[Path, ...]) -> None:
-        selection = self.win.client.selection
+        selection = self.win.state.session
         composer = self.win.surface.composer
         if self.win.app.app_focus:
             composer.focus()
@@ -588,8 +592,8 @@ class InputFlow:
         composer = self.win.surface.composer
         if self.win.app.app_focus:
             composer.focus()
-        revision = self.win.client.selection.revision
-        original_session = self.win.client.selection.session_id
+        revision = self.win.state.session.revision
+        original_session = self.win.state.session.session_id
         original = composer.input_content
         selection = composer.selection
         insert_into_original = composer.prepare_element_insertion()
@@ -602,12 +606,12 @@ class InputFlow:
                     temporary = ExitStack()
                     paths = (await run_blocking(temporary.enter_context, pasted_text_file(paste)),)
                 elif not paths:
-                    if revision == self.win.client.selection.revision:
+                    if revision == self.win.state.session.revision:
                         composer.insert_plain_paste(paste)
                     return
             else:
                 paths = paste
-            if revision != self.win.client.selection.revision:
+            if revision != self.win.state.session.revision:
                 return
             if len(original.attachments) + len(paths) > INPUT_REFERENCE_LIMIT:
                 self.win.app.notify(
@@ -621,7 +625,7 @@ class InputFlow:
                     self.drafts.model_copy(
                         update={
                             "welcome_resource_id": identity,
-                            "welcome_workspace": self.win.client.selection.workspace,
+                            "welcome_workspace": self.win.state.session.workspace,
                         }
                     )
                 )
@@ -632,7 +636,7 @@ class InputFlow:
                 welcome_draft=original_session is None,
                 on_error=partial(self.win.app.notify, severity="error", markup=False),
             )
-            if revision != self.win.client.selection.revision:
+            if revision != self.win.state.session.revision:
                 content, context = insert_into_original(imported)
                 self.remember_composer(original_session, content, context)
                 await self.flush_input_drafts()

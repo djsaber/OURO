@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from ouro.kernel.session import DEFAULT_SESSION_TITLE
 
-SessionCapability = Literal["browse", "submit", "respond", "configure", "manage"]
+SessionCapability = Literal[
+    "browse", "submit", "respond", "configure", "manage", "control", "branch"
+]
 
 if TYPE_CHECKING:
     from ouro.config.models import AvailableModel, ModelReasoningState
@@ -104,6 +106,7 @@ class SessionState:
     changed: Callable[[], None]
     session_id: str | None = None
     revision: int = 0
+    load_generation: int = 0
     workspace: str | None = None
     model_route: str | None = None
     archived: bool = False
@@ -114,7 +117,6 @@ class SessionState:
     agent: AgentTreeNode | None = None
     observation: WindowObservation | None = None
     tree: WindowTree | None = None
-    root_id: str | None = None
     side_sessions: tuple[SessionCatalogEntry, ...] = ()
     nodes: dict[str, AgentTreeNode] = field(default_factory=dict)
     root_status: str = "idle"
@@ -124,11 +126,27 @@ class SessionState:
     surface_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
+    def root_id(self) -> str | None:
+        return self.tree.root_session_id if self.tree else None
+
+    @property
     def visible_id(self) -> str | None:
         return self.projection.session_id if self.projection else None
 
     def allows(self, operation: SessionCapability) -> bool:
-        return self.agent is None or operation == "browse"
+        if operation == "browse":
+            return True
+        if self.agent is not None:
+            return False
+        if operation == "respond":
+            return self.projection is not None or self.session_id is not None
+        if operation in ("control", "branch"):
+            return self.session_id is not None
+        return True
+
+    @property
+    def scroll_by_run(self) -> bool:
+        return self.agent is not None
 
     def options(self) -> dict[str, Any]:
         return dict(
@@ -146,6 +164,7 @@ class SessionState:
 
     def clear(self) -> None:
         self.revision += 1
+        self.load_generation += 1
         self.creating = False
         self.session_id = None
         self.archived = False
@@ -214,7 +233,6 @@ class InteractionState:
 class StatusState:
     system: TuiSystemStatus
     models: tuple[AvailableModel, ...] = ()
-    model: str = ""
     reasoning: ModelReasoningState | None = None
     task_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

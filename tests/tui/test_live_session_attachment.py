@@ -397,7 +397,7 @@ async def test_render_failure_during_live_handoff_keeps_observation(
         await history.wait_until_rendered()
         observation = app.state.session.observation
         with monkeypatch.context() as patch:
-            patch.setattr(layout, "_render_entry_requests", fail)
+            patch.setattr(layout, "render_entry_requests", fail)
             patch.setattr(history, "notify", lambda *a, **kw: failed.set())
             provider.release.set()
             await asyncio.wait_for(failed.wait(), 5)

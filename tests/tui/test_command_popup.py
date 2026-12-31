@@ -24,11 +24,11 @@ async def test_large_menu_keeps_selection_visible_after_resize_and_wraparound():
         popup.show_arguments(TuiCommand("@file", "Files", ""), arguments, heading="Files")
         await pilot.pause()
         await resize_terminal(pilot, 44, 22)
-        assert popup.selected_argument == arguments[0]
+        assert popup.choices.selected_argument == arguments[0]
         for offset, expected in ((-1, 9999), (1, 0), (50, 50), (-25, 25)):
             popup.navigate(offset)
             await pilot.pause()
-            assert popup.selected_argument == arguments[expected]
+            assert popup.choices.selected_argument == arguments[expected]
             visible = screen_text(app)
             assert "Files" in visible
             assert arguments[expected].display_label in visible
@@ -67,13 +67,13 @@ async def test_suggestion_snapshot_tracks_query_replacement_aliases_and_dismissa
     async with app.run_test():
         popup = app.query_one(CommandPopup)
         popup.show_arguments(command, command.argument_options, query="st")
-        assert popup.suggestion_for("/control st") == "art"
+        assert popup.choices.suggestion_for("/control st") == "art"
         popup.navigate(1)
-        assert popup.suggestion_for("/ctl st") == "op"
-        assert popup.suggestion_for("/control s") is None
-        assert popup.suggestion_for("/other st") is None
+        assert popup.choices.suggestion_for("/ctl st") == "op"
+        assert popup.choices.suggestion_for("/control s") is None
+        assert popup.choices.suggestion_for("/other st") is None
         popup.show_arguments(command, (command.argument_options[0],), query="sta")
-        assert popup.suggestion_for("/control st") is None
-        assert popup.suggestion_for("/control sta") == "rt"
+        assert popup.choices.suggestion_for("/control st") is None
+        assert popup.choices.suggestion_for("/control sta") == "rt"
         popup.hide()
-        assert popup.suggestion_for("/control sta") is None
+        assert popup.choices.suggestion_for("/control sta") is None

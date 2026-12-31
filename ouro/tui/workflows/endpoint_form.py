@@ -29,7 +29,7 @@ from ouro.tui.ui.form import (
 )
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.model_choices import SUMMARY_LABELS
-from ouro.tui.workflows.provider_forms import _service_notice_choices
+from ouro.tui.workflows.provider_forms import service_notice_choices
 
 _REASONING_EFFORT_PRESET_LABELS = {
     "none": "No controls",
@@ -281,7 +281,7 @@ class EndpointConfigurationScreen(FormScreen[EndpointChanges]):
         return changes
 
     def fields(self) -> Iterable[FieldSpec | Choice]:
-        yield from _service_notice_choices(self._provider.notice)
+        yield from service_notice_choices(self._provider.notice)
         yield FieldSpec("endpoint-model-id", "Model ID", "BASIC", empty="Required")
         yield FieldSpec(
             "endpoint-context-window",

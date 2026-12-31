@@ -121,7 +121,7 @@ class ChoicePageOptions(TypedDict, total=False):
     interaction_hint: str | None
 
 
-class _SavedPage(ChoicePageOptions):
+class SavedPage(ChoicePageOptions):
     navigation_id: MenuDestination | None
     filter_value: str
 
@@ -145,14 +145,14 @@ def model_name_sort_key(
     return parts, unicodedata.normalize("NFKC", model_id).casefold()
 
 
-class _ChoiceRowTable(Table):
+class ChoiceRowTable(Table):
     """A single table row whose cells truncate horizontally instead of wrapping."""
 
     content_height = 1
 
 
 @dataclass(slots=True)
-class _MenuRow:
+class MenuRow:
     """Measure fixed-height entries without building Rich tables outside the viewport."""
 
     choice: Choice
@@ -174,7 +174,7 @@ class _MenuRow:
     @property
     def body(self) -> Table | Text:
         if self._body is None:
-            self._body = _choice_prompt(
+            self._body = choice_prompt(
                 self.choice, group_accent=self.accent, spinner_frame=self.frame, theme=self.theme
             )
         return self._body
@@ -186,11 +186,11 @@ class _MenuRow:
 class _RowOption(Option):
     @property
     def prompt(self) -> VisualType:
-        return self._prompt.body if isinstance(self._prompt, _MenuRow) else self._prompt
+        return self._prompt.body if isinstance(self._prompt, MenuRow) else self._prompt
 
 
-class _ChoiceRowVisual(RichVisual):
-    def __init__(self, widget: Widget, table: _ChoiceRowTable | _MenuRow) -> None:
+class ChoiceRowVisual(RichVisual):
+    def __init__(self, widget: Widget, table: ChoiceRowTable | MenuRow) -> None:
         super().__init__(widget, table)
         self._height = table.content_height
 
@@ -198,15 +198,15 @@ class _ChoiceRowVisual(RichVisual):
         return self._height
 
 
-class _ChoiceGroupHeader(_ChoiceRowTable):
+class ChoiceGroupHeader(ChoiceRowTable):
     """Marks a table-backed group heading without conflating it with disabled rows."""
 
 
-class _ChoiceGroupHeaderText(Text):
+class ChoiceGroupHeaderText(Text):
     """Marks a text-backed group heading without conflating it with disabled rows."""
 
 
-def _choice_prompt(
+def choice_prompt(
     choice: Choice,
     *,
     group_accent: str,
@@ -229,7 +229,7 @@ def _choice_prompt(
                 else theme.session_node_mark
             )
             palette.append(mark, style=color)
-        row = cast(_ChoiceRowTable, _ChoiceRowTable.grid(expand=True, padding=0))
+        row = cast(ChoiceRowTable, ChoiceRowTable.grid(expand=True, padding=0))
         row.content_height = choice.label.count("\n") + 1
         row.add_column(width=len(choice.swatches) + 3, no_wrap=True)
         row.add_column(width=2)
@@ -263,7 +263,7 @@ def _choice_prompt(
             )
         )
     if choice.trailing or choice.trailing_badge:
-        row = cast(_ChoiceRowTable, _ChoiceRowTable.grid(expand=True, padding=0))
+        row = cast(ChoiceRowTable, ChoiceRowTable.grid(expand=True, padding=0))
         row.add_column(overflow="ellipsis")
         row.add_column(ratio=1, min_width=1)
         row.add_column(width=2)
@@ -291,10 +291,10 @@ def _choice_prompt(
 
 def group_header(choice: Choice, accent: str, theme: TuiTheme) -> Text | Table:
     if not choice.group_trailing:
-        return _ChoiceGroupHeaderText(
+        return ChoiceGroupHeaderText(
             choice.group, style=f"bold {accent}", overflow="ellipsis", no_wrap=True
         )
-    row = cast(_ChoiceGroupHeader, _ChoiceGroupHeader.grid(expand=True, padding=0))
+    row = cast(ChoiceGroupHeader, ChoiceGroupHeader.grid(expand=True, padding=0))
     row.add_column(ratio=1, overflow="ellipsis", no_wrap=True)
     row.add_column(justify="right", no_wrap=True)
     row.add_row(
@@ -326,7 +326,7 @@ def grouped_choice_options(
                     Option(group_header(choice, resolved_group_accent, theme), disabled=True)
                 )
             previous_group = choice.group
-        entry = _MenuRow(choice, theme, resolved_group_accent, spinner_frame)
+        entry = MenuRow(choice, theme, resolved_group_accent, spinner_frame)
         options.append(
             _RowOption(
                 entry.body if choice.wrap else entry, id=choice.value, disabled=choice.disabled

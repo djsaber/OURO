@@ -17,10 +17,8 @@ from ouro.tui.runtime.status import describe_run_pause
 from ouro.tui.terminal.rendering import HostScreen
 from ouro.tui.workflows.actions import ActionMenus
 from ouro.tui.workflows.model_choices import ModelControls
-from ouro.tui.workspace.completion import _CLEAR_WORKSPACE_HISTORY_ARGUMENT, CommandCompletion
-from ouro.tui.workspace.composer.catalog import (
-    resolve_command,
-)
+from ouro.tui.workspace.catalog import APPROVAL_COMMAND, EDIT_COMMAND, resolve_command
+from ouro.tui.workspace.completion import CLEAR_WORKSPACE_HISTORY_ARGUMENT, CommandCompletion
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history_models import TranscriptEntry
 from ouro.tui.workspace.conversation.transcript import attachments_for, editable_input_content
@@ -43,12 +41,6 @@ class Commands:
     def on_composer_command_submitted(self, message: Composer.CommandSubmitted) -> None:
         if self.command_interrupted(message.command_text, message.session_id):
             return
-        if not self.win.state.session.allows("submit"):
-            self.win.app.notify(
-                "To send a message, return to the conversation that started this subagent.",
-                severity="warning",
-            )
-            return
         if self.win.surface.composer.attachment_menu_open:
             self.completion.choose_attachment()
             return
@@ -67,12 +59,12 @@ class Commands:
         value = message.command_text
         if self.completion.model_arguments_loading(composer):
             return
-        selected = popup.selected_command
-        if selected is not None and selected.takes_arguments and selected.name != "/context":
+        selected = self.win.choices.selected_command
+        if selected is not None and selected.takes_arguments and not selected.execute_on_select:
             self.inputs.edit_command(f"{selected.name} ", draft=message.draft)
             return
-        argument_command = popup.argument_command
-        selected_argument = popup.selected_argument
+        argument_command = self.win.choices.argument_command
+        selected_argument = self.win.choices.selected_argument
         if argument_command is not None and selected_argument is not None:
             _command_text, _separator, argument = message.command_text.partition(" ")
             head, head_separator, remainder = argument.strip().partition(" ")
@@ -87,9 +79,10 @@ class Commands:
                 value = selected_value
         value = selected.name if selected is not None else value
         composer.restore_command_draft(message.draft)
-        self.inputs.remember_composer(
-            self.win.client.selection.session_id, composer.input_content, composer.context_element
-        )
+        if self.win.state.session.allows("submit"):
+            self.inputs.remember_composer(
+                self.win.state.session.session_id, composer.input_content, composer.context_element
+            )
         popup.hide()
         self.completion.dismissed = None
         self.win.start(
@@ -100,7 +93,7 @@ class Commands:
         )
 
     def command_interrupted(self, value: str, source_id: str | None) -> bool:
-        if source_id == self.win.client.selection.session_id and self.win.state.session.allows(
+        if source_id == self.win.state.session.session_id and self.win.state.session.allows(
             "submit"
         ):
             return False
@@ -141,10 +134,13 @@ class Commands:
     async def dispatch_command(self, value: str, *, source_id: str | None = None) -> None:
         session_state = self.win.state.session
         command, argument = resolve_command(value)
-        if command is None:
-            self.win.start(partial(self.run_plugin_command, value), group="plugin-command")
+        if not session_state.allows(command.capability if command else "submit"):
             return
-        if not session_state.allows(command.capability):
+        if command is None:
+            self.win.start(
+                partial(self.run_plugin_command, value, session_state.revision),
+                group="plugin-command",
+            )
             return
         if argument and command.standalone:
             self.win.app.notify(
@@ -177,7 +173,7 @@ class Commands:
             self.win.notify_error("Side conversation unavailable", exc)
 
     async def command_workspace(self, argument: str) -> None:
-        if argument.casefold() == _CLEAR_WORKSPACE_HISTORY_ARGUMENT:
+        if argument.casefold() == CLEAR_WORKSPACE_HISTORY_ARGUMENT:
             await self.actions.clear_recent_workspaces()
         elif argument:
             await self.select_workspace(argument)
@@ -191,7 +187,9 @@ class Commands:
         ):
             self.win.app.notify("There are no messages here that you can edit.", severity="warning")
         else:
-            self.inputs.edit_command("/edit ", draft=self.win.surface.composer.input_text)
+            self.inputs.edit_command(
+                EDIT_COMMAND.name + " ", draft=self.win.surface.composer.input_text
+            )
 
     def command_fork(self, argument: str) -> None:
         if argument:
@@ -219,7 +217,7 @@ class Commands:
 
     def open_approval_command(self) -> None:
         if (
-            not self.win.state.session.allows("submit")
+            not self.win.state.session.allows("configure")
             or self.win.state.interaction.pending is not None
         ):
             return
@@ -229,23 +227,21 @@ class Commands:
         context = composer.command_context()
         draft = context[1] if context is not None else composer.input_text
         self.completion.dismissed = None
-        self.inputs.edit_command("/approval ", draft=draft)
-        self.completion.show_command_arguments("/approval ")
+        self.inputs.edit_command(APPROVAL_COMMAND.name + " ", draft=draft)
+        self.completion.show_command_arguments(APPROVAL_COMMAND.name + " ")
 
     def on_composer_command_toggled(self) -> None:
         if (
-            not self.win.state.session.allows("submit")
+            not self.win.state.session.allows("configure")
             or self.win.state.interaction.pending is not None
         ):
             return
-        popup = self.win.surface.command_popup
         if (
-            not popup.display
-            or popup.argument_command is None
-            or not popup.argument_command.presence_toggle
+            self.win.choices.argument_command is None
+            or not self.win.choices.argument_command.presence_toggle
         ):
             return
-        source_id = self.win.client.selection.session_id
+        source_id = self.win.state.session.session_id
         self.win.start(
             partial(self._toggle_approval_presence, source_id),
             group="composer-command",
@@ -254,7 +250,7 @@ class Commands:
     async def _toggle_approval_presence(self, source_id: str | None) -> None:
         with self.win.surface.status_line.indicator.pending_operation():
             async with self.win.state.interaction.submission_lock:
-                if self.command_interrupted("/approval", source_id):
+                if self.command_interrupted(APPROVAL_COMMAND.name, source_id):
                     return
                 if not await self.models.set_unattended("", notify=self.win.has_active_run()):
                     return
@@ -264,13 +260,11 @@ class Commands:
                     self.win.state.session.approval_mode,
                     unattended=self.win.state.session.unattended,
                 )
-                popup = self.win.surface.command_popup
                 composer = self.win.surface.composer
                 context = composer.command_context()
                 if (
-                    popup.display
-                    and popup.argument_command is not None
-                    and popup.argument_command.presence_toggle
+                    self.win.choices.argument_command is not None
+                    and self.win.choices.argument_command.presence_toggle
                     and context is not None
                     and " " in context[0]
                 ):
@@ -278,7 +272,7 @@ class Commands:
 
     async def select_workspace(self, value: str) -> None:
         try:
-            workspace = await self.win.client.selection.set_workspace(value)
+            workspace = await self.win.state.session.set_workspace(value)
         except Exception as exc:  # noqa: BLE001 - validation errors are user-visible.
             self.win.notify_error("Could not change workspace", exc)
             return
@@ -290,7 +284,7 @@ class Commands:
         await self.actions.remember_workspace(workspace)
 
     async def unqueue_message(self, queue_id: str) -> None:
-        session_id = self.win.client.selection.session_id
+        session_id = self.win.state.session.session_id
         items = self.win.state.interaction.queued_inputs
         cancelled = next((item for item in items if item.input_id == queue_id), None)
         try:
@@ -321,21 +315,25 @@ class Commands:
         if await self.inputs.restore_unsent_input(content, session_id):
             self.win.app.notify("Added the queued message to the end of your draft.")
 
-    async def run_plugin_command(self, value: str) -> None:
-        selection = self.win.client.selection
-        revision = selection.revision
+    async def run_plugin_command(self, value: str, revision: int) -> None:
+        selection = self.win.state.session
+        if not selection.allows("submit") or selection.revision != revision:
+            return
         command_text, _, argument = value.strip().partition(" ")
         selector = command_text.removeprefix("/")
         creating_projection = self.win.state.session.projection is None
         if creating_projection:
             self.win.surface.composer.disabled = True
 
+        observer: Worker[None] | None = None
+
         def submitted() -> None:
+            nonlocal observer
             if revision == selection.revision:
                 self.win.schedule_session_status_refresh()
                 session_id = selection.session_id
                 if session_id is not None:
-                    _worker: Worker[None] = self.win.app.run_worker(
+                    observer = self.win.app.run_worker(
                         partial(
                             self.sessions.observe_accepted_input,
                             session_id,
@@ -360,14 +358,10 @@ class Commands:
                 return
             command_output = result.content if result.notice is None else result.notice
             command_data = result.data if result.notice is None else None
-            has_command_presentation = bool(command_output or command_data)
-            if (
-                has_command_presentation
-                and not result.run_results
-                and self.win.state.session.projection is None
-                and selection.session_id is not None
-            ):
-                await self.sessions.open_session(selection.session_id)
+            if observer and (command_output or command_data):
+                await observer.wait()
+                if selection.revision != revision:
+                    return
             if command_output:
                 await self.win.conversation.add_command_output(command_output)
             elif command_data:
@@ -436,7 +430,7 @@ class Commands:
                 severity="warning",
             )
             return
-        if self.win.client.selection.session_id is None:
+        if self.win.state.session.session_id is None:
             return
         composer = self.win.surface.composer
         composer.disabled = True
@@ -476,7 +470,7 @@ class Commands:
 
     async def continue_session(self, session_id: str | None) -> None:
         session_state = self.win.state.session
-        if session_id != self.win.client.selection.session_id:
+        if session_id != self.win.state.session.session_id:
             self.win.app.notify(
                 "The conversation changed before /continue started.", severity="warning"
             )
@@ -495,7 +489,7 @@ class Commands:
         if session_id is None:
             self.win.app.notify("Open the conversation you want to continue.", severity="warning")
             return
-        revision = self.win.client.selection.revision
+        revision = self.win.state.session.revision
         session_state.continuing.add(session_id)
         try:
             self.win.surface.status_line.indicator.set_activity("preparing_model")
@@ -518,7 +512,7 @@ class Commands:
             self.win.notify_error("Could not continue the conversation", exc, severity="warning")
         finally:
             session_state.continuing.remove(session_id)
-            if revision == self.win.client.selection.revision:
+            if revision == self.win.state.session.revision:
                 self.sessions.restore_projection_activity(session_state.projection)
                 self.inputs.interactions.sync_input_state(
                     self.win.state.interaction.pending, focus=True
@@ -559,7 +553,7 @@ class Commands:
         if (
             not self.win.state.session.allows("submit")
             or self.win.has_active_run()
-            or self.win.client.selection.session_id in self.win.state.session.continuing
+            or self.win.state.session.session_id in self.win.state.session.continuing
             or self.win.surface.composer.submission_pending
         ):
             self.win.app.notify(
@@ -606,7 +600,7 @@ class Commands:
                 "Stop the current task before copying the conversation", severity="warning"
             )
             return
-        session_id = self.win.client.selection.session_id
+        session_id = self.win.state.session.session_id
         if session_id is None:
             return
         content: InputContent | None = None

@@ -295,7 +295,7 @@ async def test_late_child_load_cannot_replace_latest_target_or_interrupt_runs_an
         assert stale_subscriptions and all(item.closed for item in stale_subscriptions)
         assert app.state.session.visible_id == second_id
         assert app.client.selection.session_id == root_id
-        assert composer.disabled
+        assert not composer.attachments_enabled
         with SQLiteStore(tmp_path) as store:
             runs = {
                 session_id: store.query.get_session(session_id).state.active_run_id
@@ -320,3 +320,44 @@ async def test_late_child_load_cannot_replace_latest_target_or_interrupt_runs_an
         assert composer.text == "Edited while switching"
         assert not composer.disabled
         assert app.workspace.inputs.drafts.draft_for(root_id) == "Edited while switching"
+
+
+async def test_child_allows_display_commands_but_cannot_invoke_parent_plugin(
+    window_client, tmp_path, monkeypatch
+):
+    root, child = seed_child(tmp_path)
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
+    calls = []
+
+    async def execute(*args, **kwargs):
+        calls.append(args)
+
+    async with run_ready_app(app) as pilot:
+        await app.workspace.sessions.open_session(child)
+        monkeypatch.setattr(app.client.sessions, "execute_plugin_command", execute)
+        await app.workspace.commands.dispatch_command("/goal stop")
+        expanded = app.state.display.preferences.reasoning_expanded
+        composer = app.query_one(Composer)
+        composer.load_text("/thoughts " + ("collapse" if expanded else "expand"))
+        await pilot.press("enter")
+        await wait_for_worker_group(app, pilot, group="composer-command")
+        assert app.state.display.preferences.reasoning_expanded is not expanded
+        assert not calls and app.state.session.session_id == root
+
+
+async def test_failed_mount_clears_loading_indicator(window_client, tmp_path, monkeypatch):
+    root, child = seed_child(tmp_path)
+    app = OuroTuiApp(home=tmp_path, client=await window_client(tmp_path))
+    async with run_ready_app(app) as pilot:
+        await app.workspace.sessions.open_session(root)
+
+        async def fail(*args, **kwargs):
+            raise ValueError("render failed")
+
+        monkeypatch.setattr(app.window.conversation, "load_transcript", fail)
+        with pytest.raises(ValueError, match="render failed"):
+            await app.workspace.sessions.open_session(child)
+        await pilot.pause()
+        assert "Loading session" not in visible_label(app.query_one(ActivityIndicator))
+        assert app.window.state.session.visible_id == root
+        assert app.window.state.session.allows("submit")

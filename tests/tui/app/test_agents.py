@@ -121,7 +121,8 @@ async def test_child_communication_uses_shared_harness_visibility(
         expected = [("harness", delegated.text), ("harness", follow_up.text)] if enabled else []
         await conversation.load_transcript(
             project_transcript_entries(
-                (delegated, follow_up), show_harness_messages=conversation.show_harness_messages
+                (delegated, follow_up),
+                show_harness_messages=app.state.display.preferences.show_harness_messages,
             )
         )
         assert [(entry.kind, entry.text) for entry in history.entries] == expected
@@ -387,6 +388,11 @@ async def test_tui_status_line_shows_read_only_subagent_approval_and_unattended_
                 description=f"show {label}",
             )
             assert app.state.session.allows("submit") is not read_only
+            control = engine.sessions.get(app.state.session.session_id).meta
+            assert (app.state.session.approval_mode, app.state.session.unattended) == (
+                control.approval_mode,
+                control.unattended,
+            )
 
         # Direct, parent-child, sibling, and reverse-mode navigation.
         for sid in (

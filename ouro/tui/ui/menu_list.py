@@ -20,13 +20,13 @@ from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, TuiTheme, label_text, the
 from ouro.tui.ui.inputs import TuiInput
 from ouro.tui.ui.menu_parts import (
     Choice,
+    ChoiceGroupHeader,
+    ChoiceGroupHeaderText,
+    ChoiceRowTable,
+    ChoiceRowVisual,
     MenuLoading,
-    _choice_prompt,
-    _ChoiceGroupHeader,
-    _ChoiceGroupHeaderText,
-    _ChoiceRowTable,
-    _ChoiceRowVisual,
-    _MenuRow,
+    MenuRow,
+    choice_prompt,
     group_header,
     grouped_choice_options,
 )
@@ -38,9 +38,9 @@ class ChoiceList(OptionList):
     _accent_preview: Color | None = None
 
     def _get_visual(self, option: Option) -> Visual:
-        if isinstance(option._prompt, _ChoiceRowTable | _MenuRow):
+        if isinstance(option._prompt, ChoiceRowTable | MenuRow):
             if option._visual is None:
-                option._visual = _ChoiceRowVisual(self, option._prompt)
+                option._visual = ChoiceRowVisual(self, option._prompt)
             return option._visual
         return super()._get_visual(option)
 
@@ -177,7 +177,7 @@ class ChoiceList(OptionList):
             choice = replace(choice, loading=True)
         self.paint(
             key,
-            _choice_prompt(
+            choice_prompt(
                 choice,
                 group_accent=self.theme_data.accent,
                 spinner_frame=loading.frame,
@@ -246,7 +246,7 @@ def is_group_header(option: Option) -> bool:
     return (
         option.id is None
         and option.disabled
-        and isinstance(option.prompt, (_ChoiceGroupHeader, _ChoiceGroupHeaderText))
+        and isinstance(option.prompt, (ChoiceGroupHeader, ChoiceGroupHeaderText))
     )
 
 

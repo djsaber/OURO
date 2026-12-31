@@ -14,16 +14,16 @@ from textual.worker import Worker
 from ouro.tui.terminal.theme import TuiTheme, theme_for
 from ouro.tui.workspace.conversation.buffer import HistoryBuffer, TranscriptState
 from ouro.tui.workspace.conversation.history_models import (
-    _INPUT_MESSAGE_KINDS,
+    INPUT_MESSAGE_KINDS,
+    EntryRenderRequest,
+    Piece,
+    RenderedEntry,
     ToolActivityRenderer,
     TranscriptEntry,
-    _EntryRenderRequest,
-    _Piece,
-    _RenderedEntry,
 )
-from ouro.tui.workspace.conversation.markdown_stream import _BACKGROUND_MARKDOWN_CHARS
+from ouro.tui.workspace.conversation.markdown_stream import BACKGROUND_MARKDOWN_CHARS
 from ouro.tui.workspace.conversation.renderer import (
-    _render_entry_requests,
+    render_entry_requests,
 )
 
 _LOAD_CHUNK_ENTRIES = 16
@@ -127,7 +127,7 @@ class HistoryRenderer:
         if any(entry.tool is not None for entry in entries):
             return True
         return sum(len(entry.text) + len(entry.reasoning) for entry in entries) >= (
-            _BACKGROUND_MARKDOWN_CHARS
+            BACKGROUND_MARKDOWN_CHARS
         )
 
     def schedule(self, *, rebuild: bool = True) -> None:
@@ -181,14 +181,14 @@ class HistoryRenderer:
                 )
                 console = self.owner.app.console
                 try:
-                    rendered: list[_RenderedEntry] = []
+                    rendered: list[RenderedEntry] = []
                     # Consecutive batches share one width and execute serially off the UI loop.
                     contexts: dict[TuiTheme, tuple[Console, ConsoleOptions]] = {}
                     options = console.options.update_width(max(width, 1))
                     for offset in range(0, len(requests), _LOAD_CHUNK_ENTRIES):
                         rendered.extend(
                             await asyncio.to_thread(
-                                _render_entry_requests,
+                                render_entry_requests,
                                 requests[offset : offset + _LOAD_CHUNK_ENTRIES],
                                 render_tool=self.render_tool,
                                 console=console,
@@ -226,7 +226,7 @@ class HistoryRenderer:
                     self.reset(self.buffer.items)
                 if (visibility or prefix) and not rebuild:
                     pieces = [
-                        _Piece(
+                        Piece(
                             rows,
                             tag,
                             item.entry_index,
@@ -305,7 +305,7 @@ class HistoryRenderer:
     ) -> None:
         self.buffer.add_pieces(self.render_one(entry, entry_index=entry_index))
 
-    def append_rendered_entries(self, entries: tuple[_RenderedEntry, ...]) -> None:
+    def append_rendered_entries(self, entries: tuple[RenderedEntry, ...]) -> None:
         for entry in entries:
             self.buffer.add_pieces(entry)
         self.sync_virtual_size()
@@ -346,14 +346,14 @@ class HistoryRenderer:
         entry: TranscriptEntry,
         *,
         entry_index: int,
-    ) -> _RenderedEntry:
+    ) -> RenderedEntry:
         requests = self.render_requests(
             (entry,),
             start_index=entry_index,
             visible_only=False,
         )
         console = self.owner.app.console
-        return _render_entry_requests(
+        return render_entry_requests(
             requests,
             render_tool=self.render_tool,
             console=console,
@@ -370,9 +370,9 @@ class HistoryRenderer:
         start_index: int,
         missing_only: bool = False,
         visible_only: bool = True,
-    ) -> tuple[_EntryRenderRequest, ...]:
+    ) -> tuple[EntryRenderRequest, ...]:
         theme = theme_for(self.owner)
-        requests: list[_EntryRenderRequest] = []
+        requests: list[EntryRenderRequest] = []
         for offset, entry in enumerate(entries):
             entry_index = start_index + offset
             if (visible_only and self.buffer.trace_entry_hidden(entry_index)) or (
@@ -380,7 +380,7 @@ class HistoryRenderer:
             ):
                 continue
             requests.append(
-                _EntryRenderRequest(
+                EntryRenderRequest(
                     entry=entry,
                     entry_index=entry_index,
                     theme=theme,
@@ -413,7 +413,7 @@ class HistoryRenderer:
         if self.buffer.trace_visibility_dirty:
             self.rebuild()
             return
-        margin = int(self.buffer.last_visible_kind in _INPUT_MESSAGE_KINDS)
+        margin = int(self.buffer.last_visible_kind in INPUT_MESSAGE_KINDS)
         if self.owner.styles.margin.bottom != margin:
             self.owner.styles.margin = (0, 0, margin, 0)
         self.owner.virtual_size = Size(self.buffer.widest_line_width, len(self.buffer.lines))

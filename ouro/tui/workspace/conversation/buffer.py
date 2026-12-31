@@ -7,14 +7,14 @@ from dataclasses import dataclass, field, replace
 from ouro.tui.runtime.models import AgentTreeNode, RuntimeToolCallActivity
 from ouro.tui.terminal.theme import TuiTheme
 from ouro.tui.workspace.conversation.history_models import (
-    _FRAMED_MESSAGE_KINDS,
-    _INPUT_MESSAGE_KINDS,
+    FRAMED_MESSAGE_KINDS,
+    INPUT_MESSAGE_KINDS,
+    Piece,
     PreparedLine,
     ReasoningLayout,
+    RenderedEntry,
     TranscriptEntry,
     TranscriptEntryKind,
-    _Piece,
-    _RenderedEntry,
 )
 
 
@@ -24,7 +24,7 @@ class HistoryBuffer:
         self.last_visible_kind: TranscriptEntryKind | None = None
         self.widest_line_width = 0
         self.items: list[TranscriptEntry] = []
-        self.pieces: list[_Piece] = []
+        self.pieces: list[Piece] = []
         self.piece_line_starts: list[int] = []
         self.piece_indexes_by_entry: dict[int, list[int]] = {}
         self.tool_entry_indexes: dict[tuple[str | None, str | None, str], int] = {}
@@ -188,7 +188,7 @@ class HistoryBuffer:
     ) -> int:
         """Join visible pieces. Framed messages already supply one row on either side."""
         previous = self.last_visible_kind
-        if previous in _INPUT_MESSAGE_KINDS and kind not in _FRAMED_MESSAGE_KINDS:
+        if previous in INPUT_MESSAGE_KINDS and kind not in FRAMED_MESSAGE_KINDS:
             lines.append(lines[-1])
         elif previous == "tool" and kind not in {"tool", "run", "command"}:
             lines.append(PreparedLine.blank(rows[0].cell_length))
@@ -347,10 +347,10 @@ class HistoryBuffer:
             for key in self.trace_summary_indexes.keys() - previous_traces
         }
 
-    def add_pieces(self, rendered: _RenderedEntry) -> None:
+    def add_pieces(self, rendered: RenderedEntry) -> None:
         self.prepared_reasoning.pop(rendered.entry_index, None)
         for rows, tag in rendered.pieces:
-            piece = _Piece(
+            piece = Piece(
                 rows=rows,
                 tag=tag,
                 entry_index=rendered.entry_index,
@@ -370,7 +370,7 @@ class HistoryBuffer:
                 len(self.pieces) - 1
             )
 
-    def patch(self, rendered: _RenderedEntry, piece_indexes: list[int]) -> bool:
+    def patch(self, rendered: RenderedEntry, piece_indexes: list[int]) -> bool:
         """Replace rows and move later offsets only when a piece changes height."""
         entry_index = rendered.entry_index
         resized = False

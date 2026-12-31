@@ -17,7 +17,6 @@ from ouro.tui.runtime.stream import (
     SessionProjection,
 )
 from ouro.tui.workspace.conversation.history import (
-    ConversationHistory,
     MessageSourceRequested,
     ToolNavigationRequested,
 )
@@ -210,13 +209,13 @@ class HistoryFlow:
             ):
                 if not await self.prepend_history_window(revision):
                     return
-                await self.win.app.query_one(ConversationHistory).wait_until_rendered()
+                await self.win.conversation.wait_until_rendered()
                 await self.win.app.screen.wait_for_refresh()
                 if history.request is not request or revision != session_state.revision:
                     return
                 if request.navigate_to == "previous":
                     if self.win.conversation.scroll_to_previous_turn(
-                        by_run=not session_state.allows("submit")
+                        by_run=session_state.scroll_by_run
                     ):
                         request.navigate_to = None
                         break
@@ -275,7 +274,9 @@ class HistoryFlow:
             if (
                 self.win.state.closing
                 or revision != session_state.revision
-                or projection is not session_state.projection
+                or session_state.projection is None
+                or projection.session_id != session_state.projection.session_id
+                or projection.history_epoch != session_state.projection.history_epoch
                 or cursor != history.next_before_seq
             ):
                 return False
@@ -447,7 +448,7 @@ class HistoryFlow:
         if len(self.win.app.screen_stack) > 1 or not self.win.surface_available():
             return
         panel = self.win.surface.navigation
-        if not panel.display:
+        if not (self.win.state.session.nodes or self.win.state.session.side_sessions):
             return
         if isinstance(target, int) and not self.node_runner.running:
             panel.end_navigation()
@@ -468,7 +469,7 @@ class HistoryFlow:
             return
         if target_session_id == session_state.switching_to:
             return
-        session_state.revision += 1
+        session_state.load_generation += 1
         session_state.switching_to = target_session_id
         busy = self.node_runner.running
         self.node_runner.request()
@@ -519,17 +520,13 @@ class HistoryFlow:
     def action_previous_user_message(self) -> None:
         self.cancel_history_navigation()
         conversation = self.win.conversation
-        if not conversation.scroll_to_previous_turn(
-            by_run=not self.win.state.session.allows("submit")
-        ):
+        if not conversation.scroll_to_previous_turn(by_run=self.win.state.session.scroll_by_run):
             conversation.release_anchor()
             self.request_earlier_history(navigate_to="previous")
 
     def action_next_user_message(self) -> None:
         self.cancel_history_navigation()
-        self.win.conversation.scroll_to_next_turn(
-            by_run=not self.win.state.session.allows("submit")
-        )
+        self.win.conversation.scroll_to_next_turn(by_run=self.win.state.session.scroll_by_run)
 
     async def on_tool_navigation_requested(
         self,

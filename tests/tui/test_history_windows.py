@@ -68,7 +68,7 @@ async def test_first_history_frame_is_the_latest_window_not_a_replay(
     last_text = "Answer paragraph 399" if long_answer else "message 404"
     app = OuroTuiApp(client=await window_client(tmp_path))
     entered, release = threading.Event(), threading.Event()
-    render = history_module._render_entry_requests
+    render = history_module.render_entry_requests
     frames = []
 
     def held_render(requests, **kwargs):
@@ -87,7 +87,7 @@ async def test_first_history_frame_is_the_latest_window_not_a_replay(
                     (history.rendered_text, conversation.scroll_y, conversation.max_scroll_y)
                 )
 
-        monkeypatch.setattr(history_module, "_render_entry_requests", held_render)
+        monkeypatch.setattr(history_module, "render_entry_requests", held_render)
         monkeypatch.setattr(app, "post_display_hook", record_frame)
         try:
             await app.workspace.sessions.open_session(session.session_id)
@@ -355,11 +355,14 @@ async def test_failed_selection_releases_inflight_history_request(
         release.set()
         await app.workspace.history.runner.wait()
         assert not app.workspace.history.history_loading
+        assert len(app.query_one(ConversationHistory).entries) == 400
         app.workspace.history.request_earlier_history()
         async with asyncio.timeout(15):
             while app.workspace.history.history_loading:
                 await pilot.pause()
-        assert len(app.query_one(ConversationHistory).entries) == 400
+        assert [e.text for e in app.query_one(ConversationHistory).entries] == [
+            f"message {i}" for i in range(5, 605)
+        ]
 
 
 async def test_page_keys_move_by_one_viewport(window_client, tmp_path):

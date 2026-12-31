@@ -230,7 +230,7 @@ def sorted_models(models: tuple[AvailableModel, ...]) -> tuple[AvailableModel, .
     )
 
 
-_RUNTIME_MODEL = "__ouro_runtime_model__"
+RUNTIME_MODEL = "__ouro_runtime_model__"
 
 
 @dataclass(eq=False, repr=False)

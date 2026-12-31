@@ -14,12 +14,14 @@ from ouro.transfer.service import DataTransferRequest, DataTransferService
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.ui.editors import MultiChoiceScreen
 from ouro.tui.ui.menu import ChoiceScreen
+from ouro.tui.ui.widgets import ActivityIndicator
 from ouro.tui.workflows.transfer import ArchivePathScreen, DataTransferScreen
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from tests.transfer.transfer_data import create_session, session_titles
 from tests.tui.helpers import (
     run_ready_app,
+    visible_label,
     wait_for_menu_action,
     wait_for_screen,
     wait_for_worker_group,
@@ -120,7 +122,7 @@ async def test_imported_history_opens_with_missing_dependencies_in_live_sqlite_h
         async with asyncio.timeout(10):
             await app.workspace.sessions.open_session(session.session_id)
         assert app.state.session.visible_id == session.session_id
-        assert app.state.status.model == "Unavailable model"
+        assert "Unavailable model" in visible_label(app.query_one(ActivityIndicator))
         with SQLiteStore(target) as store:
             assert store.query.get_session(sid) == before
         assert not (target / "sessions" / session.session_id).exists()

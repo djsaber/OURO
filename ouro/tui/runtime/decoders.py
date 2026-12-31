@@ -1,7 +1,7 @@
 """Decode engine records and assemble request payloads."""
 
 from collections.abc import Iterable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, time
 from typing import Any
 
@@ -216,7 +216,7 @@ def side_session_nodes(related: Iterable[SessionCatalogEntry]) -> tuple[SessionC
     return tuple(
         sorted(
             (
-                item
+                replace(item, catalog_status="running") if item.catalog_status == "active" else item
                 for item in related
                 if item.kind == "primary" and not item.archived and item.catalog_error is None
             ),

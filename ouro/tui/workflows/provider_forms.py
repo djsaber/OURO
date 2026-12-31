@@ -216,7 +216,7 @@ class ProviderConfigurationScreen(FormScreen[ProviderDefinitionOptions]):
                 group="BASIC",
                 disabled=True,
             )
-        yield from _service_notice_choices(old.notice if old else profile.notice)
+        yield from service_notice_choices(old.notice if old else profile.notice)
         base = FieldSpec(
             "provider-base-url",
             "Base URL",
@@ -306,7 +306,7 @@ def _credential_environment(existing: ProviderView | None) -> str:
     return ""
 
 
-def _service_notice_choices(notice: str | None) -> tuple[Choice, ...]:
+def service_notice_choices(notice: str | None) -> tuple[Choice, ...]:
     if notice is None:
         return ()
     return (

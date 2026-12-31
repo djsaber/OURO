@@ -28,7 +28,7 @@ _SESSION_DOMAIN_LABELS = {
 }
 
 
-_SESSION_GROUPING_LABELS: dict[SessionGrouping, str] = {
+SESSION_GROUPING_LABELS: dict[SessionGrouping, str] = {
     "date": "By date",
     "workspace": "By workspace",
 }

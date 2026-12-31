@@ -18,7 +18,7 @@ from ouro.tui.terminal.presentation import present_tool
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME
 from ouro.tui.workspace.conversation.history import ConversationHistory
 from ouro.tui.workspace.conversation.history_models import TranscriptEntry
-from ouro.tui.workspace.conversation.tools import ToolActivityRow, _tool_activity_text
+from ouro.tui.workspace.conversation.tools import ToolActivityRow, tool_activity_text
 from ouro.tui.workspace.conversation.transcript import tool_outcome
 from tests.tui.helpers import resize_terminal
 
@@ -116,7 +116,7 @@ def test_script_presentation_keeps_full_preview_for_layout_time(
     assert len(presentation.lines) == 1
     assert presentation.lines[0].text == first_line + " ↵ " + "x" * 180 + suffix
 
-    rendered = _tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME)
+    rendered = tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME)
     for width in (40, 240):
         lines = Console(width=width, color_system=None).render_lines(rendered, pad=False)
         assert len(lines) == 2
@@ -141,7 +141,7 @@ def test_run_code_keeps_duration_next_to_name_and_line_count_with_code(
         block,
         MessageRecord("tool_result", [block], created_at=start + timedelta(seconds=2)),
     )
-    header, detail = _tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME).plain.splitlines()
+    header, detail = tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME).plain.splitlines()
     assert "RunCode" in header and "750ms" in header
     assert "4 lines" in detail
     assert all(line.strip() in detail for line in code.splitlines() if line.strip())
@@ -150,7 +150,7 @@ def test_run_code_keeps_duration_next_to_name_and_line_count_with_code(
 @pytest.mark.parametrize("arguments", [{}, {"code": " \r\n\t"}, {"code": 42}])
 def test_run_code_omits_invalid_source(arguments: dict[str, object]) -> None:
     tool = _tool("RunCode", arguments=arguments, status="failed")
-    assert _tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME).plain == "RunCode"
+    assert tool_activity_text(tool, frame=0, theme=DEFAULT_TUI_THEME).plain == "RunCode"
 
 
 def test_todolist_presentation_exposes_progress_and_item_states() -> None:
@@ -203,14 +203,14 @@ def test_spawn_agent_uses_agent_identity_and_places_task_below_header() -> None:
     assert presentation.title == "Fallback nickname"
     assert (
         "SpawnAgent"
-        not in _tool_activity_text(
+        not in tool_activity_text(
             tool,
             frame=0,
             theme=DEFAULT_TUI_THEME,
         ).plain
     )
 
-    rendered_text = _tool_activity_text(
+    rendered_text = tool_activity_text(
         tool,
         frame=0,
         theme=DEFAULT_TUI_THEME,
@@ -252,7 +252,7 @@ async def test_streaming_tool_keeps_latest_arguments_on_one_line_across_resizes(
 class _HistoryApp(App[None]):
     def __init__(self) -> None:
         super().__init__()
-        self.history = ConversationHistory(_tool_activity_text)
+        self.history = ConversationHistory(tool_activity_text)
 
     def compose(self) -> ComposeResult:
         yield self.history

@@ -370,16 +370,21 @@ class HostClient:
     async def load_session(self, session_id: str) -> m.LoadedSession:
         observation = await self.observe_session(session_id)
         try:
+            self.selection.clear()
             self.activate_observation(observation)
             return observation.loaded
         finally:
             observation.subscription.close()
 
     def activate_observation(self, observation: TuiSessionObservation) -> None:
-        self.selection.clear()
-        self.selection.session_id = observation.control_session.session_id
-        self.selection.workspace = observation.control_session.workspace
-        self.selection.archived = observation.control_session.archived
+        control = observation.control_session
+        self.selection.creating = False
+        self.selection.approval_mode = control.approval_mode
+        self.selection.unattended = control.unattended
+        self.selection.reasoning = control.reasoning
+        self.selection.session_id = control.session_id
+        self.selection.workspace = control.workspace
+        self.selection.archived = control.archived
         self.selection.model_route = None
 
     async def observe_session(self, session_id: str) -> TuiSessionObservation:
@@ -411,8 +416,6 @@ class HostClient:
         return m.LoadedSession(
             snapshot=snapshot,
             session_controls=controls(snapshot.session.active_modes),
-            approval_mode=snapshot.session.approval_mode,
-            unattended=snapshot.session.unattended,
             reasoning_state=reasoning,
         )
 

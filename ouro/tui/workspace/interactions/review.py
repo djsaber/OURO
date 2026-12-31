@@ -17,8 +17,8 @@ from ouro.sdk.plugins.interactions import (
     parse_review,
 )
 from ouro.tui.runtime.models import PendingInteraction
-from ouro.tui.runtime.state import InteractionState
 from ouro.tui.terminal.theme import theme_for
+from ouro.tui.workspace.interactions import ReplyChanged
 from ouro.tui.workspace.interactions.approval import ApprovalPanel
 
 
@@ -36,11 +36,7 @@ class ReviewPanel(ApprovalPanel):
             self.interaction = interaction
             self.answer = answer
 
-    class FeedbackRequested(Message):
-        pass
-
-    def __init__(self, state: InteractionState | None = None) -> None:
-        self.reply_state = state or InteractionState()
+    def __init__(self) -> None:
         super().__init__(
             panel_id="review-panel",
             title_id="review-title",
@@ -57,7 +53,6 @@ class ReviewPanel(ApprovalPanel):
         self._request: ReviewRequest | None = None
         self._interaction: PendingInteraction | None = None
         self._stage: Literal["action", "option", "feedback"] = "action"
-        self.reply_state.reply = None
 
     def compose(self) -> ComposeResult:
         yield self._title
@@ -66,7 +61,7 @@ class ReviewPanel(ApprovalPanel):
 
     @property
     def awaiting_feedback(self) -> bool:
-        return self.reply_state.reply == "feedback"
+        return self._stage == "feedback"
 
     @property
     def selected_action(self) -> ReviewAction | None:
@@ -82,7 +77,6 @@ class ReviewPanel(ApprovalPanel):
             self._interaction = interaction
             self._stage = "action"
             self._cursor = 0
-            self.reply_state.reply = None
             self.disabled = False
             self.display = True
             self._render_panel()
@@ -96,7 +90,6 @@ class ReviewPanel(ApprovalPanel):
             self._interaction = None
             self._stage = "action"
             self._cursor = 0
-            self.reply_state.reply = None
 
     def resume(self) -> None:
         if self._request is None:
@@ -106,7 +99,7 @@ class ReviewPanel(ApprovalPanel):
             self.display = True
             self._render_panel()
             if self.awaiting_feedback:
-                self.post_message(self.FeedbackRequested())
+                self.post_message(ReplyChanged(self._interaction, "feedback"))
             else:
                 self.focus()
 
@@ -116,7 +109,6 @@ class ReviewPanel(ApprovalPanel):
         feedback = value.strip()
         if not feedback:
             return
-        self.reply_state.reply = None
         self._stage = "action"
         self._complete(ReviewAnswer(action="revise", feedback=feedback))
 
@@ -147,9 +139,8 @@ class ReviewPanel(ApprovalPanel):
             return
         if action == "revise":
             self._stage = "feedback"
-            self.reply_state.reply = "feedback"
             self._render_controls(request)
-            self.post_message(self.FeedbackRequested())
+            self.post_message(ReplyChanged(self._interaction, "feedback"))
             return
         self._complete(ReviewAnswer(action="reject"))
 
@@ -158,8 +149,8 @@ class ReviewPanel(ApprovalPanel):
             return
         self._stage = "action"
         self._cursor = 0
-        self.reply_state.reply = None
         self._render_controls(self._request)
+        self.post_message(ReplyChanged(self._interaction, None))
         self.focus()
 
     def refresh_theme(self) -> None:

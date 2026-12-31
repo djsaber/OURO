@@ -56,8 +56,9 @@ class ReviewApp(App[None]):
     def on_review_panel_completed(self, event: ReviewPanel.Completed) -> None:
         self.answers.append(event.answer)
 
-    def on_review_panel_feedback_requested(self) -> None:
-        self.feedback_requests += 1
+    def on_reply_changed(self, event) -> None:
+        if event.reply == "feedback":
+            self.feedback_requests += 1
 
 
 async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback():

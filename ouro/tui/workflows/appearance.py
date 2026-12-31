@@ -13,7 +13,7 @@ from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, THEME_SATURATION_LEVELS, 
 from ouro.tui.ui.menu import ChoiceScreen
 from ouro.tui.ui.menu_parts import Choice
 from ouro.tui.workflows.context import WorkflowContext
-from ouro.tui.workflows.sessions import _SESSION_GROUPING_LABELS
+from ouro.tui.workflows.sessions import SESSION_GROUPING_LABELS
 
 _WELCOME_PACKAGE_PREFIX = "welcome-package:"
 
@@ -481,7 +481,7 @@ class DisplayMenu:
 
         menu.push_picker(
             "SESSION GROUPING",
-            tuple(Choice(value, label) for value, label in _SESSION_GROUPING_LABELS.items()),
+            tuple(Choice(value, label) for value, label in SESSION_GROUPING_LABELS.items()),
             current=self.display.preferences.session_grouping,
             save=select_grouping,
         )

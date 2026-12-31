@@ -51,8 +51,8 @@ async def test_fork_command_uses_inline_targets_for_full_and_user_boundary(
         await pilot.press("slash", *"fork", "enter")
         await pilot.pause()
         popup = app.query_one(CommandPopup)
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/fork"
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/fork"
         popup_text = command_popup_text(popup).plain
         assert "Full" in popup_text and "#1" in popup_text
         assert "Fork the complete current session" in popup_text
@@ -330,14 +330,14 @@ async def test_command_and_approval_menus_fit_resized_terminal(
         for _ in range(command_count - 1):
             await pilot.press("down")
         await pilot.pause()
-        assert popup.selected_command is not None
+        assert popup.choices.selected_command is not None
         assert popup.scroll_y > 0
 
         composer.load_text("/approval ")
         composer.move_cursor((0, len(composer.text)))
         await pilot.pause()
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/approval"
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/approval"
         approval_text = command_popup_text(popup).plain
         assert all(mode in approval_text for mode in ("ask", "review", "auto"))
         assert popup.region.bottom <= composer.region.y
@@ -346,8 +346,8 @@ async def test_command_and_approval_menus_fit_resized_terminal(
         for _ in range(2):
             await pilot.press("down")
         await pilot.pause()
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == "auto"
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == "auto"
 
         await resize_terminal(pilot, 100, 32)
         composer.load_text("/")
@@ -381,9 +381,9 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
 
         popup = app.query_one(CommandPopup)
         assert not isinstance(app.screen, ChoiceScreen)
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/workspace"
-        assert [opt.value for opt in popup.argument_command.argument_options] == [
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/workspace"
+        assert [opt.value for opt in popup.choices.argument_command.argument_options] == [
             str(tmp_path.resolve()),
             str(historical.resolve()),
             "clear",
@@ -403,9 +403,9 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
             composer.move_cursor((0, len(composer.document.lines[0])))
             await pilot.pause()
             assert str(historical.resolve()) in [
-                opt.value for opt in matching_arguments(popup.argument_command, str(parent))
+                opt.value for opt in matching_arguments(popup.choices.argument_command, str(parent))
             ]
-            assert popup.selected_argument is None
+            assert popup.choices.selected_argument is None
 
             await pilot.press("enter")
             await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
@@ -416,8 +416,8 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         composer.move_cursor((0, len(composer.document.lines[0])))
         await pilot.pause()
         await pilot.press("up")
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == str(historical.resolve())
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == str(historical.resolve())
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
         assert app.state.session.workspace == str(historical.resolve())
@@ -426,15 +426,15 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         composer.move_cursor((0, len(composer.document.lines[0])))
         await pilot.pause()
         await pilot.press("down")
-        assert popup.selected_argument is not None
-        assert popup.selected_argument.value == str(historical.resolve())
+        assert popup.choices.selected_argument is not None
+        assert popup.choices.selected_argument.value == str(historical.resolve())
         await pilot.press("right")
         await pilot.pause()
         assert composer.text == f"/workspace {historical}"
-        assert popup.selected_argument is None
+        assert popup.choices.selected_argument is None
         await pilot.press(*("backspace" for _ in historical.name))
         await pilot.pause()
-        assert popup.selected_argument is None
+        assert popup.choices.selected_argument is None
         await pilot.press("enter")
         await _wait_for_worker_group(app, pilot, group="composer-command", timeout=15)
         assert app.state.session.workspace == str(historical.parent.resolve())
@@ -449,9 +449,9 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         composer.load_text(f"/workspace {freeform}")
         composer.move_cursor((0, len(composer.document.lines[0])))
         await pilot.pause()
-        assert popup.argument_command is not None
-        assert popup.argument_command.name == "/workspace"
-        assert popup.selected_argument is None
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.name == "/workspace"
+        assert popup.choices.selected_argument is None
         assert not popup.display
 
         await pilot.press("enter")
@@ -485,10 +485,13 @@ async def test_workspace_command_selects_paths_only_before_session_and_keeps_cle
         composer.load_text("/workspace ")
         composer.move_cursor((0, len(composer.document.lines[0])))
         await pilot.pause()
-        assert popup.selected_argument is not None and popup.selected_argument.value == "clear"
+        assert (
+            popup.choices.selected_argument is not None
+            and popup.choices.selected_argument.value == "clear"
+        )
         assert str(historical.resolve()) not in command_popup_text(popup).plain
-        assert popup.argument_command is not None
-        assert popup.argument_command.input_hint is None
+        assert popup.choices.argument_command is not None
+        assert popup.choices.argument_command.input_hint is None
 
         await app.workspace.commands.dispatch_command(f"/workspace {rejected}")
         await pilot.pause()

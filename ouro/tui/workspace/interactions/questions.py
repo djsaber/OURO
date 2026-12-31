@@ -7,8 +7,8 @@ from textual.message import Message
 from textual.widgets import Static
 
 from ouro.tui.runtime.models import PendingInteraction
-from ouro.tui.runtime.state import InteractionState
 from ouro.tui.terminal.theme import theme_for
+from ouro.tui.workspace.interactions import ReplyChanged
 from ouro.tui.workspace.interactions.forms import QuestionField, QuestionForm
 
 
@@ -36,13 +36,7 @@ class AskUserPanel(Static):
             self.interaction = interaction
             self.answer = answer
 
-    class FreeformRequested(Message):
-        def __init__(self, question_id: str) -> None:
-            super().__init__()
-            self.question_id = question_id
-
-    def __init__(self, state: InteractionState | None = None) -> None:
-        self.reply_state = state or InteractionState()
+    def __init__(self) -> None:
         super().__init__(id="ask-user-panel")
         self.display = False
         self.disabled = True
@@ -52,11 +46,7 @@ class AskUserPanel(Static):
         self._cursor = 0
         self._selected: set[int] = set()
         self._answers: dict[str, list[str]] = {}
-        self.reply_state.reply = None
-
-    @property
-    def awaiting_freeform(self) -> bool:
-        return self.reply_state.reply == "freeform"
+        self.awaiting_freeform = False
 
     def show_request(
         self, request: QuestionForm, interaction: PendingInteraction | None = None
@@ -68,7 +58,7 @@ class AskUserPanel(Static):
             self._cursor = 0
             self._selected.clear()
             self._answers.clear()
-            self.reply_state.reply = None
+            self.awaiting_freeform = False
             self.disabled = False
             self.display = True
             self._show_question(0)
@@ -78,7 +68,7 @@ class AskUserPanel(Static):
             self.display = False
             self._request = None
             self._interaction = None
-            self.reply_state.reply = None
+            self.awaiting_freeform = False
 
     def resume(self) -> None:
         if self._request is not None:
@@ -97,7 +87,7 @@ class AskUserPanel(Static):
         question = self._question
         answers = [question.options[index].label for index in sorted(self._selected)]
         answers.append(normalized)
-        self.reply_state.reply = None
+        self.awaiting_freeform = False
         self._finish_question(question, answers)
 
     def action_previous_option(self) -> None:
@@ -163,8 +153,8 @@ class AskUserPanel(Static):
         self._render_question()
 
     def _request_freeform(self) -> None:
-        self.reply_state.reply = "freeform"
-        self.post_message(self.FreeformRequested(self._question.question_id))
+        self.awaiting_freeform = True
+        self.post_message(ReplyChanged(self._interaction, "freeform"))
 
     def _finish_question(self, question: QuestionField, answers: list[str]) -> None:
         self._answers[question.question_id] = answers
@@ -192,7 +182,7 @@ class AskUserPanel(Static):
         self._question_index = index
         self._cursor = 0
         self._selected.clear()
-        self.reply_state.reply = None
+        self.awaiting_freeform = False
         question = self._question
         answers = self._answers.get(question.question_id, ())
         option_indexes = {
@@ -212,6 +202,8 @@ class AskUserPanel(Static):
         self.focus()
         if not question.options:
             self._request_freeform()
+        else:
+            self.post_message(ReplyChanged(self._interaction, None))
 
     def _render_question(self) -> None:
         request = self._request
