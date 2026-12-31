@@ -15,7 +15,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 def _context(tmp_path):
     return sdk.PluginContext(
-        "dev.ouro.examples.ui_workbench", _ROOT, tmp_path, {}, lambda: None, lambda _: ""
+        "dev.ouro.examples.ui_workbench", _ROOT, tmp_path, {}, lambda: None, tmp_path
     )
 
 

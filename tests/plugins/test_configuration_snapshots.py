@@ -84,5 +84,5 @@ def register(ctx):
         await host.configure("sample", enabled=True, config=offered)
         offered["groups"][0]["enabled"] = False
         host.configuration("sample")["values"]["groups"].clear()
-        with closing(host.snapshot()):
+        with closing(engine.snapshot()):
             assert host.configuration("sample")["values"] == {"groups": [{"enabled": True}]}

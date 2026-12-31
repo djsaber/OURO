@@ -134,17 +134,6 @@ class SessionQueries:
             page = tuple(records.message(r) for r in reversed(rows[:limit]))
             return MessagePage(page, page[0].seq if len(rows) > limit else None, epoch)
 
-    def has_mode_context(self, session_id: str, stamp: str) -> bool:
-        with self.db.transaction() as db:
-            return (
-                db.execute(
-                    "SELECT 1 FROM messages WHERE session_id=? "
-                    "AND json_extract(meta_json,'$.mode_context')=? ORDER BY seq DESC LIMIT 1",
-                    (session_id, stamp),
-                ).fetchone()
-                is not None
-            )
-
     def compaction_boundary(self, session_id: str, compaction_id: str) -> tuple[int, str]:
         with self.db.transaction() as db:
             row = required(

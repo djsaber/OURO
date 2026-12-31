@@ -269,8 +269,8 @@ def committed_decision(call: ToolCallRecord, result: ToolOutcomeRecord) -> str:
     """Only an explicit public notice may add business detail to a host diagnostic."""
     state = "a business error" if result.is_error else "success"
     text = f"Exclusive step {call.host['step']} ({call.tool_name[:100]}) committed with {state}."
-    summary = call.host.get("decision_summary")
-    if isinstance(summary, str) and summary.strip():
+    summary = result.notice
+    if summary and summary.strip():
         return f"{text} {summary}"
     if not result.is_error and result.control:
         edits = result.control.get("edits")

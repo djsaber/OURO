@@ -9,8 +9,8 @@ from ouro.kernel.message import MessageMeta, MessageRecord, ResourceCapture, is_
 from ouro.kernel.program import abandoned_parent
 from ouro.kernel.run import RunRecord, require_run_transition
 from ouro.kernel.session import (
-    CommandInputs,
     HistoryEdit,
+    InputDisposition,
     InputReceipt,
     ModeMutation,
     QueuedInput,
@@ -562,10 +562,10 @@ class SessionLedger:
                         stamp(h.created_at),
                     ),
                 )
-                if isinstance(bindings := h.context.get("usage_bindings"), list):
+                if h.usage_bindings:
                     db.executemany(
                         "INSERT OR IGNORE INTO usage_bindings VALUES (?,?,?)",
-                        ((session_id, h.request_id, key) for key in bindings),
+                        ((session_id, h.request_id, key) for key in h.usage_bindings),
                     )
 
     def commit_tool_batch(
@@ -656,7 +656,7 @@ class SessionLedger:
         expected_epoch: int,
         inputs: tuple[QueuedInput, ...] = (),
         abort_run: str | None = None,
-        command_inputs: CommandInputs | None = None,
+        command_inputs: InputDisposition | None = None,
     ) -> SessionModeState:
         with self.db.transaction(write=True) as db:
             if records.history_epoch(db, session_id) != expected_epoch:
@@ -665,25 +665,25 @@ class SessionLedger:
                 raise ConflictError("standalone mode change has no message boundary")
             state = history.change_modes(db, session_id, mutations)
             if command_inputs:
-                status = {
-                    "hold": "held",
-                    "resume": "pending",
-                    "supersede": "cancelled",
-                    "withdraw": "cancelled",
-                }[command_inputs.action]
-                scope = "json_extract(payload_json,'$.command_scope')"
-                if command_inputs.action == "withdraw":
-                    scope = f"substr({scope},1,instr({scope},'/')-1)"
+                status = command_inputs.status
                 db.execute(
                     "UPDATE queued_inputs SET status=? WHERE session_id=? "
-                    f"AND status IN ('pending','held') AND {scope}=?",
-                    (status, session_id, command_inputs.scope),
+                    "AND source='plugin' AND status IN ('pending','held') "
+                    "AND json_extract(payload_json,'$.command_owner')=? "
+                    "AND (? IS NULL OR json_extract(payload_json,'$.command')=?)",
+                    (
+                        status,
+                        session_id,
+                        command_inputs.owner_id,
+                        command_inputs.command,
+                        command_inputs.command,
+                    ),
                 )
-                if inputs or command_inputs.action == "resume":
+                if inputs or status == "pending":
                     db.execute(
                         "UPDATE sessions SET queue_paused=0 WHERE session_id=?", (session_id,)
                     )
-                if command_inputs.action == "hold":
+                if status == "held":
                     db.execute(
                         "UPDATE runs SET abort_requested=1 WHERE session_id=? "
                         "AND status IN ('running','suspended')",

@@ -311,9 +311,9 @@ class InputFlow:
         )
 
     def answer_question(self, text: str) -> bool:
-        plan = self.win.surface.plan
+        review = self.win.surface.review
         if self.win.state.interaction.reply == "feedback":
-            plan.accept_feedback(text)
+            review.accept_feedback(text)
             return True
         question = self.win.surface.questions
         if self.win.state.interaction.reply == "freeform":

@@ -139,6 +139,8 @@ class ActiveMode:
     revision: int = 0
     branch_policy: Literal["copy", "reset", "reject"] = "reset"
     projection_tags: tuple[str, ...] = ()
+    usage_binding: str | None = None
+    context_delivered: bool = False
 
     def __post_init__(self) -> None:
         if not all(
@@ -147,6 +149,12 @@ class ActiveMode:
             raise ValueError("invalid mode identity")
         if self.exclusive_domain is not None and not isinstance(self.exclusive_domain, str):
             raise ValueError("invalid mode domain")
+        if type(self.context_delivered) is not bool:
+            raise ValueError("invalid mode delivery state")
+        if self.usage_binding is not None and (
+            not isinstance(self.usage_binding, str) or not self.usage_binding.strip()
+        ):
+            raise ValueError("invalid usage binding")
         if not isinstance(self.state, dict) or type(self.revision) is not int or self.revision < 0:
             raise ValueError("invalid mode state or revision")
         if self.branch_policy not in ("copy", "reset", "reject"):
@@ -371,9 +379,10 @@ def select_input_batch(
 
 
 @dataclass(frozen=True, slots=True)
-class CommandInputs:
-    scope: str
-    action: Literal["hold", "resume", "supersede", "withdraw"]
+class InputDisposition:
+    owner_id: str
+    status: Literal["held", "pending", "cancelled"]
+    command: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

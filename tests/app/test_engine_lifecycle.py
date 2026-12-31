@@ -323,7 +323,7 @@ async def test_shared_root_budget_stops_the_second_queued_child_before_its_reque
         engine.settings.update({"run_budget": {"max_input_tokens": 4}})
         sid = await session(engine, "Coordinate the children.")
         parent = await engine.serve_one()
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             first, second = [
                 engine.agents.spawn_host(
                     sid,

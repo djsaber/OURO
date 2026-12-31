@@ -1,4 +1,4 @@
-"""Public wire contract for presenting and answering a plan confirmation."""
+"""Review a versioned document, optionally selecting a proposed option."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -6,10 +6,10 @@ from typing import Literal, cast
 
 from . import JsonValue
 
-type PlanConfirmationAction = Literal["accept", "revise", "reject"]
+type ReviewAction = Literal["accept", "revise", "reject"]
 
-PLAN_CONFIRMATION_TYPE = "plan_confirmation"
-PLAN_CONFIRMATION_ACTIONS: tuple[PlanConfirmationAction, ...] = (
+REVIEW_TYPE = "review"
+REVIEW_ACTIONS: tuple[ReviewAction, ...] = (
     "accept",
     "revise",
     "reject",
@@ -17,20 +17,20 @@ PLAN_CONFIRMATION_ACTIONS: tuple[PlanConfirmationAction, ...] = (
 
 
 @dataclass(frozen=True)
-class PlanOption:
+class ReviewOption:
     label: str
     description: str = ""
 
     @classmethod
-    def from_json(cls, raw: object) -> PlanOption:
+    def from_json(cls, raw: object) -> ReviewOption:
         if not isinstance(raw, Mapping):
-            raise ValueError("plan option must be an object")
+            raise ValueError("review option must be an object")
         label = raw.get("label")
         description = raw.get("description", "")
         if not isinstance(label, str) or not label.strip():
-            raise ValueError("plan option label must not be empty")
+            raise ValueError("review option label must not be empty")
         if not isinstance(description, str):
-            raise ValueError("plan option description must be a string")
+            raise ValueError("review option description must be a string")
         return cls(label=label.strip(), description=description.strip())
 
     def to_json(self) -> dict[str, JsonValue]:
@@ -38,46 +38,46 @@ class PlanOption:
 
 
 @dataclass(frozen=True)
-class PlanConfirmationRequest:
-    plan_path: str
-    plan: str
-    options: tuple[PlanOption, ...] = ()
-    actions: tuple[PlanConfirmationAction, ...] = PLAN_CONFIRMATION_ACTIONS
+class ReviewRequest:
+    reference: str
+    body: str
+    options: tuple[ReviewOption, ...] = ()
+    actions: tuple[ReviewAction, ...] = REVIEW_ACTIONS
     error: str | None = None
 
     @classmethod
-    def from_json(cls, raw: object) -> PlanConfirmationRequest:
-        if not isinstance(raw, Mapping) or raw.get("type") != PLAN_CONFIRMATION_TYPE:
-            raise ValueError("input request is not a plan confirmation")
-        plan_path = raw.get("plan_path")
-        plan = raw.get("plan")
+    def from_json(cls, raw: object) -> ReviewRequest:
+        if not isinstance(raw, Mapping) or raw.get("type") != REVIEW_TYPE:
+            raise ValueError("input request is not a document review")
+        reference = raw.get("reference")
+        body = raw.get("body")
         error = raw.get("error")
-        if not isinstance(plan_path, str) or not plan_path:
-            raise ValueError("plan confirmation plan_path must not be empty")
-        if not isinstance(plan, str):
-            raise ValueError("plan confirmation plan must be a string")
+        if not isinstance(reference, str) or not reference:
+            raise ValueError("document review reference must not be empty")
+        if not isinstance(body, str):
+            raise ValueError("document review body must be a string")
         if error is not None and not isinstance(error, str):
-            raise ValueError("plan confirmation error must be a string")
+            raise ValueError("document review error must be a string")
 
         raw_options = raw.get("options", [])
         if not isinstance(raw_options, list):
-            raise ValueError("plan confirmation options must be a list")
-        options = tuple(PlanOption.from_json(item) for item in raw_options)
+            raise ValueError("document review options must be a list")
+        options = tuple(ReviewOption.from_json(item) for item in raw_options)
 
         raw_actions = raw.get("actions")
         if not isinstance(raw_actions, list) or not raw_actions:
-            raise ValueError("plan confirmation actions must be a non-empty list")
-        actions: list[PlanConfirmationAction] = []
+            raise ValueError("document review actions must be a non-empty list")
+        actions: list[ReviewAction] = []
         for action in raw_actions:
-            if action not in PLAN_CONFIRMATION_ACTIONS:
-                raise ValueError(f"unsupported plan confirmation action: {action}")
+            if action not in REVIEW_ACTIONS:
+                raise ValueError(f"unsupported document review action: {action}")
             actions.append(action)
         if len(set(actions)) != len(actions):
-            raise ValueError("plan confirmation actions must not contain duplicates")
+            raise ValueError("document review actions must not contain duplicates")
 
         return cls(
-            plan_path=plan_path,
-            plan=plan,
+            reference=reference,
+            body=body,
             options=options,
             actions=tuple(actions),
             error=error,
@@ -85,9 +85,9 @@ class PlanConfirmationRequest:
 
     def to_json(self) -> dict[str, JsonValue]:
         return {
-            "type": PLAN_CONFIRMATION_TYPE,
-            "plan_path": self.plan_path,
-            "plan": self.plan,
+            "type": REVIEW_TYPE,
+            "reference": self.reference,
+            "body": self.body,
             "options": [option.to_json() for option in self.options],
             "actions": list(self.actions),
             "error": self.error,
@@ -95,27 +95,27 @@ class PlanConfirmationRequest:
 
 
 @dataclass(frozen=True)
-class PlanConfirmationAnswer:
-    action: PlanConfirmationAction
+class ReviewAnswer:
+    action: ReviewAction
     option: str | None = None
     feedback: str | None = None
 
     @classmethod
-    def from_json(cls, raw: object) -> PlanConfirmationAnswer:
+    def from_json(cls, raw: object) -> ReviewAnswer:
         if not isinstance(raw, Mapping):
-            raise ValueError("plan confirmation answer must be an object")
+            raise ValueError("document review answer must be an object")
         action = raw.get("action")
         option = raw.get("option")
         feedback = raw.get("feedback")
         normalized_action = action.strip().lower() if isinstance(action, str) else ""
-        if normalized_action not in PLAN_CONFIRMATION_ACTIONS:
-            raise ValueError("plan confirmation action must be accept, revise, or reject")
+        if normalized_action not in REVIEW_ACTIONS:
+            raise ValueError("document review action must be accept, revise, or reject")
         if option is not None and not isinstance(option, str):
-            raise ValueError("plan confirmation option must be a string")
+            raise ValueError("document review option must be a string")
         if feedback is not None and not isinstance(feedback, str):
-            raise ValueError("plan confirmation feedback must be a string")
+            raise ValueError("document review feedback must be a string")
         return cls(
-            action=cast(PlanConfirmationAction, normalized_action),
+            action=cast(ReviewAction, normalized_action),
             option=option.strip() if isinstance(option, str) and option.strip() else None,
             feedback=(feedback.strip() if isinstance(feedback, str) and feedback.strip() else None),
         )
@@ -129,19 +129,8 @@ class PlanConfirmationAnswer:
         return answer
 
 
-def parse_plan_confirmation(data: object) -> PlanConfirmationRequest | None:
+def parse_review(data: object) -> ReviewRequest | None:
     """Recognize the presentation contract independently of the producing plugin."""
-    if not isinstance(data, Mapping) or data.get("type") != PLAN_CONFIRMATION_TYPE:
+    if not isinstance(data, Mapping) or data.get("type") != REVIEW_TYPE:
         return None
-    return PlanConfirmationRequest.from_json(data)
-
-
-__all__ = [
-    "PLAN_CONFIRMATION_ACTIONS",
-    "PLAN_CONFIRMATION_TYPE",
-    "PlanConfirmationAction",
-    "PlanConfirmationAnswer",
-    "PlanConfirmationRequest",
-    "PlanOption",
-    "parse_plan_confirmation",
-]
+    return ReviewRequest.from_json(data)

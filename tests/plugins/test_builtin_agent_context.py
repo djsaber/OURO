@@ -3,12 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from ouro.adapters.plugins.instructions import (
+from ouro.bootstrap import build_engine
+from ouro.builtin_plugins.agent_context.instructions import (
     AgentInstructionError,
     AgentInstructionLoader,
     render_agent_instructions,
 )
-from ouro.bootstrap import build_engine
 from ouro.builtin_plugins.agent_context.plugin import RuntimeFacts, system_information
 from ouro.kernel.provider_input import model_message
 from ouro.kernel.session import QueuedInput

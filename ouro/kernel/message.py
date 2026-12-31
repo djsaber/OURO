@@ -37,7 +37,6 @@ class MessageMeta:
     upload_budget: int = 0
     incomplete: bool = False
     model_response: JsonObject | None = None
-    mode_context: str | None = None
     owner_id: str | None = None
     session_observations: list[JsonObject] = field(default_factory=list)
     source_message_id: str | None = None

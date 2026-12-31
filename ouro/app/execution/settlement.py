@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from ouro.app.extensions import HookRunner, SessionMode
-from ouro.kernel.message import MessageMeta, MessageRecord
+from ouro.kernel.message import MessageRecord
 from ouro.kernel.run import RunCheckpoint
 from ouro.kernel.session import ModeMutation, SessionSnapshot
 from ouro.kernel.submission import settlement_notes, tool_receipt
@@ -18,7 +18,6 @@ class Settlement:
     calls: tuple[ToolCallRecord, ...]
     results: tuple[ToolOutcomeRecord, ...]
     changes: tuple[tuple[ModeMutation, ...], ...]
-    mode_context: tuple[str | None, ...]
     skipped_controls: tuple[str, ...]
     interrupted: bool
     next_activations: tuple[str, ...]
@@ -45,12 +44,10 @@ async def settle(
     interrupted: bool,
 ) -> Settlement:
     changes = []
-    stamps = []
     skipped = []
     results = batch.results()
     for call, result in zip(batch.latest, results, strict=True):
         edits: list[ModeMutation] = []
-        stamp = None
         if interrupted:
             if result.control is not None:
                 skipped.append(call.tool_call_id)
@@ -64,9 +61,6 @@ async def settle(
                 )
                 edits.extend(mutations)
                 session = replace(session, modes=session.modes.apply(mutations))
-                if len(mutations) == 1 and mutations[0].replacement:
-                    mode = next(m for m in session.modes.modes if m.mode_id == mutations[0].mode_id)
-                    stamp = f"{mode.activation_id}/{mode.revision}"
             async for hook, decision in HookRunner().decisions(
                 attempt.snapshot,
                 "after_tool_call",
@@ -82,12 +76,10 @@ async def settle(
                     edits.append(mutation)
                     session = replace(session, modes=session.modes.apply((mutation,)))
         changes.append(tuple(edits))
-        stamps.append(stamp)
     return Settlement(
         batch.latest,
         results,
         tuple(changes),
-        tuple(stamps),
         tuple(skipped),
         interrupted,
         tuple(m.activation_id for m in session.modes.modes),
@@ -103,17 +95,18 @@ def publish_receipts(
 ) -> Publication:
     messages = []
     changes: list[ModeMutation] = []
-    for call, result, mutations, stamp in zip(
+    for call, result, mutations in zip(
         settlement.calls,
         settlement.results,
         settlement.changes,
-        settlement.mode_context,
         strict=True,
     ):
         message = tool_receipt(call, result, turn_id, driver_id=driver_id)
-        if stamp:
-            message = replace(message, meta=MessageMeta(mode_context=stamp))
-        changes.extend(replace(m, after_message_id=message.message_id) for m in mutations)
+        for mutation in mutations:
+            mode = mutation.replacement
+            if mode and result.control and mode.owner_id == result.control["owner_id"]:
+                mode = replace(mode, context_delivered=True)
+            changes.append(replace(mutation, replacement=mode, after_message_id=message.message_id))
         messages.append(message)
     skipped = suffix.results()
     for call, result in zip(suffix.calls, skipped, strict=True):

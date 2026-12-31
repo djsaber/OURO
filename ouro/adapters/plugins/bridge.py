@@ -1,9 +1,9 @@
 """Bridge adapters translating between OURO kernel ports and the plugin SDK."""
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import AsyncExitStack, closing
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, replace
 from typing import Any, Protocol
 
 from ouro.kernel.context import CompactionRecord, PreparedRequest
@@ -15,14 +15,11 @@ from ouro.kernel.driver import (
     RunDriverContext,
 )
 from ouro.kernel.permissions import (
-    AuthorizationRequirement,
     ReviewCall,
     ReviewContext,
     ReviewDecision,
 )
-from ouro.kernel.ports.extensions import ApprovalReviewer, CompactionStrategy, SkillPackage
 from ouro.kernel.ports.provider import (
-    ModelProviderFactory,
     ProviderCompletion,
     ProviderRetryNotice,
     ProviderStreamEvent,
@@ -36,7 +33,6 @@ from ouro.kernel.provider_input import (
     model_message,
     provider_tool,
 )
-from ouro.kernel.session import SessionSnapshot
 from ouro.kernel.tool import FileScope, ToolCallRecord, ToolDefinition
 from ouro.kernel.values import Json, JsonObject, new_id
 from ouro.sdk import plugins as sdk
@@ -167,20 +163,6 @@ class MCPConnection(Protocol):
     ) -> Awaitable[MCPTools]: ...
 
 
-@dataclass(frozen=True, slots=True)
-class NativeTools:
-    definitions: Callable[[], dict[str, ToolDefinition]]
-    runtimes: Callable[[Mapping[str, ToolDefinition]], Mapping[str, ToolRuntimePort]]
-    revision: Callable[[], object] = lambda: 0
-    approval_reviewers: Mapping[str, ApprovalReviewer] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
-class NativeModels:
-    routes: Mapping[str, ModelProviderFactory]
-    resolve: Callable[[str, Mapping[str, ModelProviderFactory]], ModelProviderFactory]
-
-
 def _sdk_file_scope(scope: FileScope | None) -> sdk.FileScope | None:
     return (
         sdk.FileScope(scope.additive, scope.paths, scope.base_dir, scope.resolved_paths)
@@ -231,15 +213,3 @@ class PluginApprovalReviewer:
         if not isinstance(result, sdk.ReviewDecision):
             raise TypeError("approval reviewer must return a ReviewDecision")
         return ReviewDecision(result.decision, result.reason)
-
-
-@dataclass(frozen=True, slots=True)
-class NativeCatalog:
-    tools: NativeTools
-    providers: NativeModels
-    skills: tuple[SkillPackage, ...]
-    compactions: Mapping[str, CompactionStrategy]
-    tokens: Callable[[str, str], int | None]
-    requirement: Callable[[SessionSnapshot, ToolDefinition], AuthorizationRequirement]
-    mcp: MCPConnection
-    instructions: Callable[[str | None], str]

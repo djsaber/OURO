@@ -123,7 +123,7 @@ async def test_approve_while_mcp_reconnects_in_background(tmp_path, monkeypatch)
     monkeypatch.setattr(SDKMCPClientSession, "initialize", paused_initialize)
     async with host(tmp_path, script) as engine:
         await asyncio.wait_for(reconnecting.wait(), timeout=30)
-        with closing(engine.plugins.host.snapshot()) as snap:
+        with closing(engine.snapshot()) as snap:
             assert name not in snap.tools and "Write" in snap.tools
         async with asyncio.timeout(15):
             assert await control_run("approve", sid, run_id=rid, home=tmp_path) == 0

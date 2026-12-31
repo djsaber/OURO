@@ -103,7 +103,7 @@ async def dispatch(
             return {"totals": report.totals, "days": report.by_day}
         case (("GET" | "PATCH"), ["v1", "skills"]):
             skills = engine.settings.skill_control
-            with closing(engine.plugins.host.snapshot()) as catalog:
+            with closing(engine.snapshot()) as catalog:
                 if method == "GET":
                     return await run_blocking(
                         skills.catalog,
@@ -122,7 +122,7 @@ async def dispatch(
                     body["enabled"],
                 )
         case "POST", ["v1", "skills", "resolve"]:
-            with closing(engine.plugins.host.snapshot()) as catalog:
+            with closing(engine.snapshot()) as catalog:
                 return await run_blocking(
                     engine.settings.skill_control.resolve,
                     body.get("workspace"),
@@ -130,7 +130,7 @@ async def dispatch(
                     body["skills"],
                 )
         case "GET", ["v1", "skills", "packages"]:
-            with closing(engine.plugins.host.snapshot()) as catalog:
+            with closing(engine.snapshot()) as catalog:
                 return catalog.skills
         case "GET", ["v1", "capabilities"]:
             return engine.capabilities()
@@ -321,7 +321,7 @@ async def dispatch(
                 if not query.get("parent") or link.parent_session_id == query["parent"]
             ]
         case "POST", ["v1", "agents", root, "spawn"]:
-            with closing(engine.plugins.host.snapshot()) as catalog:
+            with closing(engine.snapshot()) as catalog:
                 link = engine.agents.spawn_host(
                     root, body["run_id"], body["request_id"], body["arguments"], catalog.tools
                 )

@@ -8,10 +8,10 @@ from typing import Protocol
 from ouro.app.events import EventBus
 from ouro.app.execution.engine import RunEngine
 from ouro.app.extensions import SessionMode
-from ouro.kernel.ports.extensions import ExtensionHostPort, StandaloneCommandSpec
+from ouro.kernel.ports.extensions import StandaloneCommandSpec
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort, UsageLedgerPort
 from ouro.kernel.session import (
-    CommandInputs,
+    InputDisposition,
     QueuedInput,
     SessionCatalogIssue,
     SessionListQuery,
@@ -22,7 +22,9 @@ from ouro.kernel.values import JsonObject, new_id
 from .generation import generate
 
 
-class PackageAdmin(ExtensionHostPort, Protocol):
+class PackageAdmin(Protocol):
+    async def start(self) -> set[str]: ...
+    async def close(self) -> None: ...
     @property
     def startup_diagnostics(self) -> tuple[JsonObject, ...]: ...
     def installed(self) -> list[JsonObject]: ...
@@ -143,7 +145,7 @@ class Plugins:
             channel.publish("modes", {"active": [m.mode_id for m in modes.modes]})
 
     def commands(self) -> list[JsonObject]:
-        with closing(self.host.snapshot()) as snapshot:
+        with closing(self.runs.capabilities()) as snapshot:
             return [
                 {
                     "name": cmd.name,
@@ -160,7 +162,7 @@ class Plugins:
     async def command(
         self, session_id: str | None, name: str, argument: str = "", *, workspace: str | None = None
     ) -> JsonObject:
-        with closing(self.host.snapshot()) as snapshot:
+        with closing(self.runs.capabilities()) as snapshot:
             command = snapshot.commands[name.removeprefix("/")]
             if isinstance(command, StandaloneCommandSpec):
                 request = partial(generate, snapshot, self.usage, command.owner_id)
@@ -174,7 +176,6 @@ class Plugins:
             if result.get("is_error"):
                 return result
             edits = SessionMode.edits(snapshot, session, command.owner_id, result.get("edits"))
-            scope = f"{command.owner_id}/{command.name}"
             group = new_id()
             queued = []
             inputs = result.get("inputs")
@@ -187,7 +188,8 @@ class Plugins:
                                 "role": item["role"],
                                 "semantic_tag": item.get("tag"),
                                 "session_input_batch_id": group,
-                                "command_scope": scope,
+                                "command_owner": command.owner_id,
+                                "command": command.name,
                                 **(
                                     {"driver_id": item["driver_id"]}
                                     if item.get("driver_id")
@@ -201,13 +203,14 @@ class Plugins:
                     )
             action = result.get("run_action")
             if edits or queued:
-                group_action = CommandInputs(
-                    scope,
-                    "hold"
+                group_action = InputDisposition(
+                    command.owner_id,
+                    "held"
                     if action == "stop"
-                    else "resume"
+                    else "pending"
                     if action == "continue" and not queued
-                    else "supersede",
+                    else "cancelled",
+                    command.name,
                 )
                 modes, aborted = SessionMode.commit(
                     self.ledger, self.query, session, edits, tuple(queued), group_action

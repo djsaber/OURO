@@ -51,6 +51,7 @@ class ModeEdit:
     state: Data | None
     exclusive: bool = True
     rotate: bool = False
+    usage_binding: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,8 +73,7 @@ class Result:
     edits: tuple[ModeEdit, ...] = ()
     inputs: tuple[Input, ...] = ()
     run_action: Literal["stop", "continue"] | None = None
-    command_notice: str | None = None
-    decision_summary: str | None = None
+    notice: str | None = None
 
     def __post_init__(self) -> None:
         if len({item.mode for item in self.inputs}) > 1:
@@ -394,7 +394,7 @@ class PluginContext:
     data_dir: Path
     config: Mapping[str, Any]
     invalidate_tools: Callable[[], None]
-    instructions: Callable[[str | None], str]
+    home: Path
     credential: Callable[[str], str | None] = lambda slot: None
 
     def config_values(self) -> Data:

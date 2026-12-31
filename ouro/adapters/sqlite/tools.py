@@ -85,7 +85,7 @@ def _encode_return(value: object) -> str:
 def record_outcome(db: sqlite3.Connection, sid: str, rid: str, outcome: ToolOutcomeRecord) -> None:
     key = (sid, rid, outcome.batch_id, outcome.tool_call_id, outcome.attempt)
     existing = db.execute(
-        "SELECT result_json,is_error,control_json FROM tool_outcomes WHERE "
+        "SELECT result_json,is_error,control_json,notice FROM tool_outcomes WHERE "
         "(session_id,run_id,batch_id,tool_call_id,attempt)=(?,?,?,?,?)",
         key,
     ).fetchone()
@@ -94,16 +94,18 @@ def record_outcome(db: sqlite3.Connection, sid: str, rid: str, outcome: ToolOutc
             json.loads(existing[0]),
             bool(existing[1]),
             json.loads(existing[2]) if existing[2] else None,
-        ) != (outcome.result, outcome.is_error, outcome.control):
+            existing[3],
+        ) != (outcome.result, outcome.is_error, outcome.control, outcome.notice):
             raise ConflictError("tool outcome already recorded")
     else:
         db.execute(
-            "INSERT INTO tool_outcomes VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO tool_outcomes VALUES (?,?,?,?,?,?,?,?,?)",
             (
                 *key,
                 _encode_return(outcome.result),
                 outcome.is_error,
                 _encode_return(outcome.control) if outcome.control else None,
+                outcome.notice,
             ),
         )
     refs = outcome.result.get("resource_refs")
@@ -267,7 +269,7 @@ def load_calls(
     if parent_call_id is not None:
         condition += " AND json_extract(c.host_json,'$.parent_call_id')=?"
         key += (parent_call_id,)
-    columns = ",o.result_json,o.is_error,o.control_json" if include_outcomes else ""
+    columns = ",o.result_json,o.is_error,o.control_json,o.notice" if include_outcomes else ""
     join = (
         " LEFT JOIN tool_outcomes o USING(session_id,run_id,batch_id,tool_call_id,attempt)"
         if include_outcomes
@@ -289,6 +291,7 @@ def load_calls(
             json.loads(row["result_json"]),
             bool(row["is_error"]),
             json.loads(row["control_json"]) if row["control_json"] else None,
+            notice=row["notice"],
         )
         for row in rows
         if row["result_json"] is not None

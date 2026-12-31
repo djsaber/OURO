@@ -180,7 +180,7 @@ class Window:
         interaction = self.state.interaction.pending
         if interaction is not None and interaction.kind == "question":
             placeholder = {
-                "feedback": Composer.PLAN_FEEDBACK_PLACEHOLDER,
+                "feedback": Composer.REVIEW_FEEDBACK_PLACEHOLDER,
                 "freeform": Composer.FREEFORM_PLACEHOLDER,
                 None: Composer.QUESTION_PLACEHOLDER,
             }[self.state.interaction.reply]

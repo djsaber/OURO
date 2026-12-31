@@ -73,6 +73,7 @@ class ModelRequestHeader:
     context: JsonObject = field(default_factory=dict)
     created_at: datetime = field(default_factory=now)
     usage: UsageEntry | None = None
+    usage_bindings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

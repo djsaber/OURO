@@ -46,7 +46,7 @@ async def test_package_update_keeps_readers_and_replaces_one_installed_package(t
         sid = (await a.request("POST", "/v1/sessions"))["meta"]["session_id"]
         command = f"/v1/sessions/{sid}/commands/package-info"
         assert (await b.request("POST", command))["content"] == "1:sample"
-        with closing(engine.plugins.host.snapshot()) as reader:
+        with closing(engine.snapshot()) as reader:
             session = engine.sessions.query.get_session(sid)
             updated = await b.publish_plugin(str(second), owner=OWNER, update=True)
             assert updated["enabled"] and updated["version"] == "2"

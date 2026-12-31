@@ -399,7 +399,7 @@ async def test_wide_session_discovery_labels_delegated_sessions(tmp_path):
     async with build_engine(tmp_path, providers={"default": lambda _: script}) as engine:
         root = await session(engine, "start", workspace=str(tmp_path))
         run = await engine.serve_one()
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             link = engine.agents.spawn_host(
                 root,
                 run.run_id,

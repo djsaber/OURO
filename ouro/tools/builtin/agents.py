@@ -40,6 +40,7 @@ def builtin_agent_tool_definitions(
                 "additionalProperties": False,
             },
             effect="control",
+            controls_agents=True,
             identity=host_tool_identity(name),
             ptc_by_default=ptc_by_default,
         )

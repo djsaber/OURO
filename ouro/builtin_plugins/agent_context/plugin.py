@@ -12,6 +12,8 @@ from pathlib import Path
 
 from ouro.sdk.plugins import Data, Hook, PluginContext, PluginRegistration, Session
 
+from .instructions import AgentInstructionLoader
+
 
 @dataclass(frozen=True, slots=True)
 class RuntimeFacts:
@@ -70,9 +72,10 @@ def _timezone_description(current: datetime) -> str:
 
 def register(context: PluginContext) -> PluginRegistration:
     facts = RuntimeFacts.collect()
+    loader = AgentInstructionLoader(ouro_home=context.home)
 
     async def prefix(session: Session, event: Data) -> Data:
-        instructions = await asyncio.to_thread(context.instructions, session.workspace)
+        instructions = await asyncio.to_thread(loader.render, session.workspace)
         information = system_information(
             facts, session.workspace or str(Path.cwd()), datetime.now().astimezone()
         )

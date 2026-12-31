@@ -139,13 +139,13 @@ async def test_dynamic_catalog_and_session_scoped_records(tmp_path):
         run = await engine.serve_one()
         assert run.status == "completed", run.error
         assert engine.sessions.get(sid).modes.modes[0].state == {"rows": [{"title": "first"}]}
-        with closing(engine.plugins.host.snapshot()) as first:
+        with closing(engine.snapshot()) as first:
             await engine.plugins.command(sid, "record-fields", "city,zip")
-            with closing(engine.plugins.host.snapshot()) as second:
+            with closing(engine.snapshot()) as second:
                 assert first.tools["RecordData"].parameters_schema["required"] == ["title"]
                 assert second.tools["RecordData"].parameters_schema["required"] == ["city", "zip"]
             await engine.plugins.command(sid, "record-fields", "off")
-            with closing(engine.plugins.host.snapshot()) as third:
+            with closing(engine.snapshot()) as third:
                 assert "RecordData" not in third.tools
 
 
@@ -250,7 +250,7 @@ async def test_service_drains_after_snapshot_and_duplicate_catalog_rolls_back(tm
         await host.configure("service", enabled=True)
         data = tmp_path / "extensions" / "data" / "service"
         assert (data / "started").exists()
-        with closing(host.snapshot()):
+        with closing(engine.snapshot()):
             await host.configure("service", enabled=False)
             await asyncio.sleep(0)
             assert not (data / "closed").exists()
@@ -279,7 +279,7 @@ async def test_mcp_stdio_capability(tmp_path):
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         engine.plugins.host.install(source, "remote")
         await engine.plugins.host.configure("remote", enabled=True)
-        with closing(engine.plugins.host.snapshot()) as snapshot:
+        with closing(engine.snapshot()) as snapshot:
             matches = [name for name in snapshot.tools if "echo" in name.lower()]
             assert matches and all(snapshot.tool_runtime(name) for name in matches)
             [name] = matches
@@ -303,7 +303,7 @@ async def test_mcp_stdio_capability(tmp_path):
         )
         assert "engine request" in str(result.content) and not result.content[0]["is_error"]
         await engine.plugins.host.configure("remote", enabled=False)
-        with closing(engine.plugins.host.snapshot()) as updated:
+        with closing(engine.snapshot()) as updated:
             assert name not in updated.tools
 
 

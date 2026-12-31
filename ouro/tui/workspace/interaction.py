@@ -10,8 +10,8 @@ from ouro.tui.runtime.models import PendingInteraction
 from ouro.tui.runtime.state import LatestRunner
 from ouro.tui.workspace.interactions.bar import InteractionBar
 from ouro.tui.workspace.interactions.forms import project_question_form
-from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel, project_plan_confirmation
 from ouro.tui.workspace.interactions.questions import AskUserPanel
+from ouro.tui.workspace.interactions.review import ReviewPanel, project_review
 from ouro.tui.workspace.window import Window
 
 _LOG = logging.getLogger(__name__)
@@ -57,8 +57,8 @@ class InteractionFlow:
             if state.pending == interaction:
                 if approval:
                     surface.interaction_bar.resume()
-                elif state.panel == "plan":
-                    surface.plan.resume()
+                elif state.panel == "review":
+                    surface.review.resume()
                 else:
                     surface.questions.resume()
         finally:
@@ -70,9 +70,7 @@ class InteractionFlow:
             partial(self.respond, message.interaction, message.approved), group="interaction"
         )
 
-    def submit_answer(
-        self, message: AskUserPanel.Completed | PlanConfirmationPanel.Completed
-    ) -> None:
+    def submit_answer(self, message: AskUserPanel.Completed | ReviewPanel.Completed) -> None:
         if message.interaction and message.interaction == self.win.state.interaction.pending:
             self.win.start(
                 partial(self.respond, message.interaction, message.answer), group="interaction"
@@ -158,7 +156,7 @@ class InteractionFlow:
         with self.win.app.batch_update():
             interaction_bar = self.win.surface.interaction_bar
             ask_user = self.win.surface.questions
-            plan_panel = self.win.surface.plan
+            review_panel = self.win.surface.review
             state = self.win.state.interaction
             if interaction is None and state.panel is not None:
                 self.win.conversation.preserve_interaction_tail()
@@ -166,13 +164,13 @@ class InteractionFlow:
             state.reply = None
             if interaction is not None and interaction.kind == "question":
                 interaction_bar.show_interaction(None)
-                plan_request = project_plan_confirmation(interaction)
-                state.panel = "plan" if plan_request is not None else "question"
-                if plan_request is not None:
+                review_request = project_review(interaction)
+                state.panel = "review" if review_request is not None else "question"
+                if review_request is not None:
                     ask_user.hide_panel()
-                    plan_panel.show_request(plan_request, interaction)
+                    review_panel.show_request(review_request, interaction)
                 else:
-                    plan_panel.hide_panel()
+                    review_panel.hide_panel()
                     ask_user.show_request(
                         project_question_form(interaction.tool_name, interaction.request),
                         interaction,
@@ -181,7 +179,7 @@ class InteractionFlow:
                 self.sync_input_state(interaction, focus=True)
                 return
             ask_user.hide_panel()
-            plan_panel.hide_panel()
+            review_panel.hide_panel()
             interaction_bar.show_interaction(
                 interaction,
                 pending_count=(
@@ -217,12 +215,12 @@ class InteractionFlow:
             disabled = True
             target = self.win.surface.interaction_bar
         elif interaction is not None and interaction.kind == "question":
-            plan_panel = self.win.surface.plan
+            review_panel = self.win.surface.review
             ask_user = self.win.surface.questions
             state = self.win.state.interaction
             disabled = state.reply is None
             if disabled:
-                target = plan_panel if state.panel == "plan" else ask_user
+                target = review_panel if state.panel == "review" else ask_user
         composer.disabled = disabled
         if focus and self.win.app.app_focus:
             target.focus()

@@ -93,7 +93,7 @@ CREATE TABLE tool_calls (
 );
 CREATE TABLE tool_outcomes (
  session_id TEXT NOT NULL, run_id TEXT NOT NULL, batch_id TEXT NOT NULL, tool_call_id TEXT NOT NULL,
- attempt INTEGER NOT NULL, result_json TEXT NOT NULL, is_error INTEGER NOT NULL, control_json TEXT,
+ attempt INTEGER NOT NULL, result_json TEXT NOT NULL, is_error INTEGER NOT NULL, control_json TEXT,notice TEXT,
  PRIMARY KEY(session_id,run_id,batch_id,tool_call_id,attempt),
  FOREIGN KEY(session_id,run_id,batch_id,tool_call_id,attempt) REFERENCES tool_calls
 );

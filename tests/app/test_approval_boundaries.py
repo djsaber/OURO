@@ -692,7 +692,7 @@ async def test_subagent_fixed_config_overrides_parent_across_sync_async_and_host
         assert p_recv_async.session_id == parent_id and p_recv_async.status == "completed"
 
         # 3) host spawn (must NOT force unattended=True)
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             host_link = engine.agents.spawn_host(
                 parent_id,
                 p_async.run_id,
@@ -800,7 +800,7 @@ async def test_subagent_fixed_config_overrides_parent_across_sync_async_and_host
         assert (await engine.serve_one()).session_id == parent_id
 
         # 3) host spawn
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             host_link = engine.agents.spawn_host(
                 parent_id,
                 p_async.run_id,
@@ -1023,7 +1023,7 @@ async def test_subagent_profile_edits_restart_idempotent_retry_and_meta_immutabi
         parent_run = await engine.serve_one()
         assert parent_run.status == "completed", parent_run.error
 
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             link_a = engine.agents.spawn_host(
                 parent_id,
                 parent_run.run_id,
@@ -1071,7 +1071,7 @@ async def test_subagent_profile_edits_restart_idempotent_retry_and_meta_immutabi
         assert (meta_a.approval_mode, meta_a.unattended) == ("full_auto", False)
 
         # Idempotent retry of the same spawn request returns child A with original authority.
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             retried = engine.agents.spawn_host(
                 parent_id,
                 parent_run.run_id,
@@ -1105,7 +1105,7 @@ async def test_subagent_profile_edits_restart_idempotent_retry_and_meta_immutabi
         assert (await engine.serve_one()).session_id == parent_id
 
         # New child B picks up the updated profile config (ask + unattended).
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             link_b = engine.agents.spawn_host(
                 parent_id,
                 parent_run.run_id,
@@ -1382,7 +1382,7 @@ async def test_subagent_independent_constraints_send_handles_readonly_and_deny(
         )
 
         # Spawning after Write=deny excludes Write from effective_tools entirely.
-        with closing(engine.plugins.host.snapshot()) as catalog:
+        with closing(engine.snapshot()) as catalog:
             denied_link = engine.agents.spawn_host(
                 sid1,
                 deny_send_run.run_id,

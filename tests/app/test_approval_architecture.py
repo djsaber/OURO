@@ -49,7 +49,8 @@ def _last_call(engine, sid: str, run):
 
 
 def _builtin_reviewer(engine):
-    return engine.plugins.host.native.tools.approval_reviewers["builtin.rules"]
+    with closing(engine.snapshot()) as snapshot:
+        return snapshot.get_approval_reviewer("builtin.rules")
 
 
 def _install_plugin(tmp_path: Path, name: str, code: str) -> Path:
@@ -175,7 +176,7 @@ def register(ctx):
     async with build_engine(home, providers={"default": lambda _: provider}) as engine:
         engine.plugins.install(pkg, "bundled")
         await engine.plugins.configure("bundled", enabled=True)
-        with closing(engine.plugins.host.snapshot()) as snap:
+        with closing(engine.snapshot()) as snap:
             assert snap.tools[tool_name].identity == canonical_id
             assert snap.tools[tool_name].owner_id == "bundled"
         await session(engine, "Run bundled MCP.", approval_mode="ask")

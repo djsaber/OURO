@@ -42,7 +42,15 @@ A run attempt takes a capability snapshot. The host checks current permission an
 
 SDK tools may describe structured results in `Tool.result_schema` and set `ptc_by_default` (default true). A user override applies in either direction. See [built-in routing defaults](tools-and-interactions.md#programmatic-tool-calling). Scheduling and permission decisions remain independent of this preference.
 
-For an exclusive tool, `Result.decision_summary` can supply a public description of a decision in up to 512 characters. The host keeps it separate from ordinary results and includes it in a failed or aborted program receipt once the step commits. Without a usable summary, the host reports the tool, outcome and any confirmed mode edits. It never copies arbitrary tool output into a diagnostic. Keep private documents, credentials and paths out of summaries. Mark any omitted feedback and distinguish unattended policy from user approval.
+For an exclusive tool, `Result.notice` can supply a public description of a decision in up to 512 characters. The host keeps it separate from ordinary results and includes it in a failed or aborted program receipt once the step commits. Without a usable summary, the host reports the tool, outcome and any confirmed mode edits. It never copies arbitrary tool output into a diagnostic. Keep private documents, credentials and paths out of summaries. Mark any omitted feedback and distinguish unattended policy from user approval.
+
+Commands can also supply `Result.notice` to control what the terminal displays. An empty notice suppresses command output. A tool guard can check `controls_agents` to identify operations that direct another agent. This flag is independent of the execution effect.
+
+Mode state is private to its owner. A plugin can assign a stable `ModeEdit.usage_binding` and read measured usage with `session.tokens_used(binding)`. Omit the binding while paused. Command inputs keep their order when paused and resumed. Replacement inputs supersede the previous batch from that command.
+
+### Document reviews
+
+Use `ReviewRequest` from `ouro.sdk.plugins.interactions` to request a decision about a document. The request contains `type="review"`, a reference, the displayed body, optional labeled options, allowed actions and an optional error. Return `Question(request.to_json(), mode_id)` to bind the wait to the current activation. The terminal can accept an option, request revisions with feedback or reject the document. On resume, parse the user response with `ReviewAnswer.from_json(call.answer["value"])`. Check the original reference and body against current content before acting. The plugin owns any unattended policy and must distinguish it from a person's decision.
 
 ### Host operations
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,7 +12,7 @@ from ouro.kernel.ports.provider import (
     ProviderRetryNotice,
     ProviderStreamEvent,
 )
-from ouro.kernel.provider_input import ModelMessage, ToolCallRequest
+from ouro.kernel.provider_input import ModelMessage
 from ouro.mcp import MCPRemoteTool, MCPRemoteToolResult, MCPServerCapabilities, MCPServerInfo
 
 
@@ -398,79 +397,6 @@ class MultiChildStreamingProvider:
         self.first_chunks[task].set()
         await self.releases[task].wait()
         yield ProviderStreamEvent(type="text_delta", text=f" + {label} child suffix")
-        yield ProviderStreamEvent(type="done")
-
-    async def check_connection(
-        self, model: ModelMetadata, *, request_context=None
-    ) -> ProviderCheckResult:
-        return ProviderCheckResult(
-            provider_id=self.provider_id,
-            ok=True,
-            model_id=model.model_id,
-            message="ok",
-        )
-
-
-class TuiPlanConfirmationProvider:
-    provider_id = "tui-plan-confirmation"
-
-    def __init__(
-        self,
-        options: list[dict[str, str]] | None = None,
-        *,
-        plan: str = "# Release plan\n\n1. Inspect.\n2. Ship safely.\n3. Verify.",
-    ) -> None:
-        self.options = options or []
-        self.plan = plan
-        self.stream_count = 0
-        self.plan_path: str | None = None
-
-    async def stream(
-        self,
-        *,
-        model: ModelMetadata,
-        system_prompt: str = "",
-        messages: list[ModelMessage],
-        tools: list[dict[str, object]] | None = None,
-        request_context=None,
-    ) -> AsyncIterator[ProviderStreamEvent]:
-        del model, system_prompt, tools
-        if self.stream_count == 0:
-            plan_context = next(
-                (
-                    message.text_content
-                    for message in reversed(messages)
-                    if "<plan-context>" in message.text_content
-                ),
-                None,
-            )
-            assert plan_context is not None, "Plan context was not delivered to the provider"
-            match = re.search(r"Plan file: (.+)", plan_context)
-            assert match is not None
-            self.plan_path = match.group(1)
-            call = ToolCallRequest(
-                id="call_write_plan",
-                name="Write",
-                arguments={
-                    "path": self.plan_path,
-                    "content": self.plan,
-                },
-            )
-        elif self.stream_count == 1:
-            call = ToolCallRequest(
-                id="call_exit_plan",
-                name="ExitPlanMode",
-                arguments={"options": [dict(option) for option in self.options]}
-                if self.options
-                else {},
-            )
-        else:
-            self.stream_count += 1
-            yield ProviderStreamEvent(type="text_delta", text="Decision received.")
-            yield ProviderStreamEvent(type="done")
-            return
-        self.stream_count += 1
-        yield ProviderStreamEvent.from_tool_call(call)
         yield ProviderStreamEvent(type="done")
 
     async def check_connection(

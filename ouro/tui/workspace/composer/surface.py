@@ -18,8 +18,8 @@ from ouro.tui.workspace.interactions.approval import (
     INTERACTION_PANEL_MIN_HEIGHT,
 )
 from ouro.tui.workspace.interactions.bar import InteractionBar
-from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel
 from ouro.tui.workspace.interactions.questions import AskUserPanel
+from ouro.tui.workspace.interactions.review import ReviewPanel
 from ouro.tui.workspace.navigation import SessionNavigationPanel
 from ouro.tui.workspace.welcome import DEFAULT_WELCOME_STYLE, WELCOME_STYLES, WelcomeStyle
 from ouro.tui.workspace.welcome.host import WelcomeHost
@@ -43,13 +43,13 @@ class WelcomePanel(WelcomeHost):
         self.composer.display = False
         interaction = interaction or InteractionState()
         self.questions = AskUserPanel(interaction)
-        self.plan = PlanConfirmationPanel(interaction)
+        self.review = ReviewPanel(interaction)
         self.navigation = SessionNavigationPanel()
         self.queue = QueuedInputPanel(interaction)
         self.status_line = StatusLine()
         surface = Vertical(
             self.questions,
-            self.plan,
+            self.review,
             self.interaction_bar,
             self.navigation,
             self.command_popup,

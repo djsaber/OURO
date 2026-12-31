@@ -206,7 +206,7 @@ def test_session_round_trip_with_request_and_attachment(tmp_path, settled):
     assert transfer(source, "export", "sessions", path).count == 1
     with ZipFile(path) as stream:
         manifest = json.loads(stream.read("manifest.json"))
-        assert manifest["version"] == 7 and manifest["data"]["root_session_ids"] == [sid]
+        assert manifest["version"] == 8 and manifest["data"]["root_session_ids"] == [sid]
     assert transfer(target, "import", "sessions", path).count == 1
     with SQLiteStore(target) as store:
         view = store.query.get_latest_request(sid)
@@ -837,7 +837,7 @@ def test_archive_detection_uses_manifest_without_creating_target(tmp_path, kind)
         archive,
         DataArchive(
             ArchiveManifest(
-                format="ouro-data", version=7 if kind == "sessions" else 1, kind=kind, data={}
+                format="ouro-data", version=8 if kind == "sessions" else 1, kind=kind, data={}
             )
         ),
         replace=False,

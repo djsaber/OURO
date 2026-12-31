@@ -1,1 +1,1 @@
-"""Approval, question and plan-confirmation interaction panels."""
+"""Approval, question and review interaction panels."""

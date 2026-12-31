@@ -18,7 +18,7 @@ from ouro.kernel.ports.extensions import CapabilitySnapshot, SkillPackage
 from ouro.kernel.ports.provider import ModelProvider
 from ouro.kernel.ports.storage import ContextQueryPort, SessionLedgerPort
 from ouro.kernel.program import RUN_CODE_TOOL_NAME, program_checkpoint
-from ouro.kernel.session import SessionSnapshot
+from ouro.kernel.session import ModeMutation, SessionSnapshot
 from ouro.kernel.skill import render_agent_skills_prompt
 from ouro.kernel.submission import Submission
 from ouro.kernel.tool import ToolDefinition
@@ -113,6 +113,7 @@ class ContextBuilder:
         skills = self.workspace_skills(session.meta.workspace, snapshot.skills)
         prefix = compose_system_prompt(instructions, render_agent_skills_prompt(skills))
         projected = []
+        deliveries: dict[str, ModeMutation] = {}
         async for hook, decision in HookRunner().decisions(
             snapshot, "before_model_request", session, {"system_prompt": prefix}
         ):
@@ -122,25 +123,28 @@ class ContextBuilder:
             text = decision.get("context")
             if isinstance(text, str) and hook.when_mode and not compact:
                 mode = next(m for m in session.modes.modes if m.mode_id == hook.when_mode)
-                stamp = f"{mode.activation_id}/{mode.revision}"
-                # A mode revision already included in a summary must not be emitted again.
-                if not any(m.meta.mode_context == stamp for m in messages) and not (
-                    previous and self.query.has_mode_context(session_id, stamp)
-                ):
-                    projected.append(
-                        MessageRecord(
-                            "harness",
-                            text,
-                            meta=MessageMeta(
-                                mode_context=stamp,
-                                owner_id=hook.owner_id,
-                                semantic_tag=cast(str | None, decision.get("semantic_tag")),
-                            ),
-                        )
-                    )
-        if projected and session.state.active_run_id and not compact:
+                if mode.context_delivered:
+                    continue
+                message = MessageRecord(
+                    "harness",
+                    text,
+                    meta=MessageMeta(
+                        owner_id=hook.owner_id,
+                        semantic_tag=cast(str | None, decision.get("semantic_tag")),
+                    ),
+                )
+                projected.append(message)
+                deliveries[mode.mode_id] = ModeMutation(
+                    mode.mode_id,
+                    mode.version,
+                    replace(mode, context_delivered=True),
+                    after_message_id=message.message_id,
+                )
+        if projected and session.state.active_run_id:
             run = self.query.get_run(session_id, session.state.active_run_id)
-            self.ledger.commit_turn_step(session_id, run, messages=tuple(projected))
+            self.ledger.commit_turn_step(
+                session_id, run, messages=tuple(projected), mode_updates=tuple(deliveries.values())
+            )
             messages += tuple(projected)
         route = session.meta.model_route or "default"
         provider = snapshot.get_provider(route)(
@@ -178,13 +182,9 @@ class ContextBuilder:
                 "previous_id": previous,
                 **projection_options(provider),
                 "mode_activations": [m.activation_id for m in session.modes.modes],
-                "usage_bindings": [
-                    key
-                    for mode in session.modes.modes
-                    if isinstance(key := mode.state.get("usage_key"), str)
-                ],
                 "media_elided_through_seq": boundary,
             },
+            usage_bindings=tuple(m.usage_binding for m in session.modes.modes if m.usage_binding),
         )
         visible = tuple(
             tool

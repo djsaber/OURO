@@ -10,13 +10,15 @@ One engine home owns `ouro.db`. SQLite stores sessions, queued inputs and receip
 
 Each session owns an ordinary file at `resources/<session_id>/<resource_id>/<filename>` for each upload. A reference records identity, filename, media type, creation time and visibility. Size and content come from the current file. Session ZIP export streams each selected file into its own entry and import validates the archive before publishing the selected trees.
 
-SQLite uses application ID 1330991695 and user version 12. Session transfer exports and imports manifest version 7. OURO rejects earlier formats without converting them.
+SQLite uses application ID 1330991695 and user version 13. Session transfer exports and imports manifest version 8. OURO rejects earlier formats without converting them.
 
 ## Write conflicts
 
 A writer checks the precondition that governs its decision. A history edit checks the selected head and epoch. A mode edit checks the activation and revision. A task claim checks the due occurrence and task revision. A conflicting write leaves the previous committed state in place. Reads and writes use short transactions on the store's connection. The execution attempt owns a session lock across asynchronous calls and releases it at the attempt boundary.
 
-`mode_versions` holds each non-empty mode snapshot. The session points to its current version and each message points to the version in effect just before it. A null pointer means no modes were active. Undo restores the modes and retained input at the selected boundary and increments the epoch. It cancels a suspended run when detaching its active batch. Surviving pending inputs remain paused until an explicit continuation or new submission.
+`tool_outcomes.notice` stores the optional public notice alongside the outcome. Command inputs carry the plugin owner and command name separately, so cancellation can target either one command or a retiring owner.
+
+`mode_versions` holds each non-empty mode snapshot. A delivered mode context and its delivery flag commit at the same message boundary. This prevents duplicate delivery after compaction and lets undo restore the prior delivery state. The session points to its current version and each message points to the version in effect just before it. A null pointer means no modes were active. Undo restores the modes and retained input at the selected boundary and increments the epoch. It cancels a suspended run when detaching its active batch. Surviving pending inputs remain paused until an explicit continuation or new submission.
 
 ## Canonical records and projections
 

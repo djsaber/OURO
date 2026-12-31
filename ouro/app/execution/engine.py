@@ -14,7 +14,7 @@ from ouro.kernel.driver import (
     InnerAgentLoop,
 )
 from ouro.kernel.errors import ConflictError, ContextBlockedError
-from ouro.kernel.ports.extensions import ExtensionHostPort
+from ouro.kernel.ports.extensions import Capabilities
 from ouro.kernel.run import (
     TOOL_EXECUTION_FAILED,
     RunBudget,
@@ -117,13 +117,13 @@ class RunEngine:
     def __init__(
         self,
         events: EventBus,
-        host: ExtensionHostPort,
+        capabilities: Capabilities,
         pipeline: TurnPipeline,
         scheduler: SessionScheduler,
         default_budget: Callable[[SessionSnapshot], RunBudget | None] = lambda session: None,
     ) -> None:
         self.events = events
-        self.host = host
+        self.capabilities = capabilities
         self.pipeline = pipeline
         self.scheduler = scheduler
         self.default_budget = default_budget
@@ -132,7 +132,7 @@ class RunEngine:
     @asynccontextmanager
     async def open_attempt(self, session_id: str) -> AsyncGenerator[RunAttempt]:
         try:
-            async with RunAttempt(session_id, self.events, self.host) as attempt:
+            async with RunAttempt(session_id, self.events, self.capabilities) as attempt:
                 yield attempt
         finally:
             state = self.pipeline.query.get_session(session_id).state

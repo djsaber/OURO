@@ -201,7 +201,7 @@ class InteractionState:
     pending: PendingInteraction | None = None
     agents: tuple[PendingInteraction, ...] = ()
     reply: Literal["freeform", "feedback"] | None = None
-    panel: Literal["question", "plan", "approval"] | None = None
+    panel: Literal["question", "review", "approval"] | None = None
     editing: str | None = None
     interrupted_commands: dict[str, str] = field(default_factory=dict)
     submission_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

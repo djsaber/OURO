@@ -47,8 +47,7 @@ async def pause_between_groups(h, *, earlier=False):
     assert h.store.query.get_active_tool_batch(sid, run.run_id) is None
     assert run.checkpoint.next_index == run.checkpoint.tool_count == 1
     first, assistant, a = h.store.query.list_messages(sid).messages[-3:]
-    mode = h.sessions.get(sid).modes.modes[0]
-    assert a.meta.mode_context == f"{mode.activation_id}/{mode.revision}"
+    assert h.sessions.get(sid).modes.modes[0].mode_id == "m"
     assert assistant.turn_id == a.turn_id and a.content[0]["name"] == "A"
     return sid, run, first, assistant, a
 

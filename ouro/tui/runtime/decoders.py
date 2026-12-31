@@ -308,7 +308,7 @@ def read_result(data: dict[str, Any]) -> RunResult:
 
 def command_result(data: dict[str, Any], runs: tuple[RunResult, ...]) -> TuiPluginCommandExecution:
     return TuiPluginCommandExecution(
-        data.get("content", ""), data.get("data", {}), data.get("command_notice"), runs
+        data.get("content", ""), data.get("data", {}), data.get("notice"), runs
     )
 
 

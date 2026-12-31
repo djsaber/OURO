@@ -4,11 +4,11 @@ import pytest
 from textual.widgets import Static
 
 from ouro.kernel.ports.provider import ProviderStreamEvent
-from ouro.sdk.plugins.interactions import PlanConfirmationRequest
+from ouro.sdk.plugins.interactions import ReviewRequest
 from ouro.tui.app import OuroTuiApp
 from ouro.tui.workspace.composer.input import Composer
 from ouro.tui.workspace.interactions.bar import InteractionBar
-from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel
+from ouro.tui.workspace.interactions.review import ReviewPanel
 from tests.app.support import Script, reply
 from tests.app.test_engine import call
 from tests.tui.helpers import (
@@ -203,23 +203,23 @@ async def test_approval_panel_denies_selected_tool(window_client, tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_plan_confirmation_alt_arrows_page_document_without_moving_options(
+async def test_review_alt_arrows_page_document_without_moving_options(
     window_client,
     tmp_path: Path,
 ) -> None:
     app = OuroTuiApp(client=await window_client(tmp_path))
-    request = PlanConfirmationRequest(
-        plan_path=str(tmp_path / "plan.md"),
-        plan="# Long plan\n\n" + "\n".join(f"{index}. Verify step {index}." for index in range(30)),
+    request = ReviewRequest(
+        reference=str(tmp_path / "plan.md"),
+        body="# Long plan\n\n" + "\n".join(f"{index}. Verify step {index}." for index in range(30)),
     )
 
     async with run_ready_app(app, size=(60, 24)) as pilot:
         await pilot.pause()
-        panel = app.query_one(PlanConfirmationPanel)
+        panel = app.query_one(ReviewPanel)
         panel.show_request(request)
         await pilot.pause()
 
-        document = panel.query_one("#plan-confirmation-document")
+        document = panel.query_one("#review-document")
         assert document.max_scroll_y > 0
         assert panel.selected_action == "accept"
 

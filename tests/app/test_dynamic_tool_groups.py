@@ -79,7 +79,7 @@ async def connect_mcp(engine, tmp_path, source, **options):
 
 
 def mcp_names(engine):
-    with closing(engine.plugins.host.snapshot()) as snapshot:
+    with closing(engine.snapshot()) as snapshot:
         return {name for name, tool in snapshot.tools.items() if tool.source == "mcp"}
 
 
@@ -101,7 +101,7 @@ async def test_hidden_spawn_agent_remains_reserved_for_the_host(tmp_path, dynami
         with pytest.raises(ValueError, match="reserved for OURO Agent control"):
             await engine.plugins.configure("sample", enabled=True)
         assert not engine.plugins.host.configuration("sample")["enabled"]
-        with closing(engine.plugins.host.snapshot()) as snapshot:
+        with closing(engine.snapshot()) as snapshot:
             assert "SpawnAgent" not in snapshot.tools
             assert snapshot.tool_runtime("SpawnAgent") is None
             assert snapshot.tool_runtime("SendAgentMessage") is not None
@@ -168,7 +168,7 @@ async def test_mcp_refresh_replaces_model_tools_and_dispatches_calls(tmp_path, m
     async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
         server_id = await connect_mcp(engine, tmp_path, source)
         read, search = f"{server_id}__read", f"{server_id}__search"
-        with closing(engine.plugins.host.snapshot()) as previous:
+        with closing(engine.snapshot()) as previous:
             assert read in previous.tools
             server.tools = [MCPRemoteTool(name="search")]
             factory.tools_changed()
@@ -242,6 +242,34 @@ def register(ctx):
         encoding="utf-8",
     )
     return source
+
+
+async def test_native_refresh_does_not_rediscover_plugin_tools(tmp_path, monkeypatch):
+    factory = FakeFactory(FakeSession(tools=[MCPRemoteTool(name="read")]))
+    monkeypatch.setattr("ouro.mcp.manager._default_client_factory", lambda: factory)
+    async with build_engine(tmp_path) as engine:
+        engine.plugins.install(package(tmp_path), "discovery")
+        await engine.plugins.configure("discovery", enabled=True)
+        with closing(engine.snapshot()) as first:
+            assert first.tools["Search"].parameters_schema["required"] == ["query"]
+            assert "SpawnAgent" in first.tools
+            # Only the plugin's refresh command should publish the new field.
+            data = tmp_path / "extensions" / "data" / "discovery"
+            (data / "field").write_text("topic")
+            policy = SpawnPolicy(allowed_agent_id_patterns=("unavailable",))
+            AgentDefinitionsConfigManager(tmp_path).update_runtime(
+                AgentRuntimeConfig(spawn_policy=policy)
+            )
+            server_id = await connect_mcp(engine, tmp_path, "direct")
+            with closing(engine.snapshot()) as current:
+                assert "SpawnAgent" not in current.tools
+                assert f"{server_id}__read" in current.tools
+                assert current.tools["Search"].parameters_schema["required"] == ["query"]
+            assert "SpawnAgent" in first.tools and f"{server_id}__read" not in first.tools
+        sid = await session(engine, "Discover")
+        await engine.plugins.command(sid, "refresh", "topic")
+        with closing(engine.snapshot()) as updated:
+            assert updated.tools["Search"].parameters_schema["required"] == ["topic"]
 
 
 async def test_model_decision_keeps_its_handler_while_another_window_refreshes_tools(tmp_path):

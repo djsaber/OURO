@@ -9,7 +9,7 @@
 `UsageLedger` implements `UsageLedgerPort` in the same `ouro.db` as the session ledger. SQLite transactions cover the following records.
 
 - `usage_entries` retains the original provider reports. Repeating a request with the same facts is idempotent. Conflicting facts fail the transaction.
-- `usage_bindings` associates requests with session budget bindings.
+- `usage_bindings` associates each request with the active `ModeEdit.usage_binding` values selected when preparing the request. A binding survives mode rotation when the plugin supplies the same identifier. Missing provider usage makes the total unknown.
 - `usage_audit` records each accepted report, correction and reset. `usage_adjustments` maps each affected entry to its current correction or reset. This keeps billing changes separate from the original provider report.
 - `billed_usage` projects the effective values for billing queries. Corrections and resets leave the original reports available for consumption checks.
 

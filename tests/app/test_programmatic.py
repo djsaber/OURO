@@ -680,7 +680,8 @@ async def test_exclusive_without_public_summary_reports_only_committed_facts(hom
         async def invoke(self, session, call, *, answer):
             return ToolOutcomeRecord(
                 *call.key,
-                {"content": "private", "decision_summary": summary},
+                {"content": "private"},
+                notice=summary,
                 control={"owner_id": "test", "edits": [{"mode_id": "mode", "state": {"on": True}}]},
             )
 

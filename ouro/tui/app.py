@@ -38,8 +38,8 @@ from ouro.tui.workspace.interactions.approval import (
     INTERACTION_PANEL_MIN_HEIGHT,
 )
 from ouro.tui.workspace.interactions.bar import InteractionBar
-from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel
 from ouro.tui.workspace.interactions.questions import AskUserPanel
+from ouro.tui.workspace.interactions.review import ReviewPanel
 from ouro.tui.workspace.navigation import SessionNavigationPanel
 from ouro.tui.workspace.welcome import (
     ThemePackage,
@@ -317,19 +317,19 @@ class OuroTuiApp(App[int]):
     @on(InteractionBar.Decision)
     @on(AskUserPanel.Completed)
     @on(AskUserPanel.FreeformRequested)
-    @on(PlanConfirmationPanel.Completed)
-    @on(PlanConfirmationPanel.FeedbackRequested)
+    @on(ReviewPanel.Completed)
+    @on(ReviewPanel.FeedbackRequested)
     def _interaction_event(
         self,
         message: InteractionBar.Decision
         | AskUserPanel.Completed
         | AskUserPanel.FreeformRequested
-        | PlanConfirmationPanel.Completed
-        | PlanConfirmationPanel.FeedbackRequested,
+        | ReviewPanel.Completed
+        | ReviewPanel.FeedbackRequested,
     ) -> None:
         if isinstance(message, InteractionBar.Decision):
             self.workspace.interactions.on_interaction_bar_decision(message)
-        elif isinstance(message, (AskUserPanel.Completed, PlanConfirmationPanel.Completed)):
+        elif isinstance(message, (AskUserPanel.Completed, ReviewPanel.Completed)):
             self.workspace.interactions.submit_answer(message)
         else:
             self.workspace.interactions.request_reply()

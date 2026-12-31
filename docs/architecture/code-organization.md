@@ -26,14 +26,15 @@ Find the operation you want to change, then follow its entry point to the module
 | Declare Agent controls | [Built-in Agent tools](../../ouro/tools/builtin/agents.py) | Define parameters and default routing alongside other built-ins. Only offer `SpawnAgent` when an eligible profile exists. |
 | Control delegated agents | [AgentTools](../../ouro/app/agents/controls.py) and [Agents](../../ouro/app/agents/delegation.py) | [Bootstrap](../../ouro/bootstrap.py) binds visible controls to `AgentTools` once the catalog includes plugin and MCP tools. `AgentTools` handles calls and waits. `Agents` enforces parent authority and budgets. |
 | Schedule a task | `ouro/app/tasks/` | Each claimed occurrence owns one execution and session input. Time and settlement rules live in `ouro/kernel/`. |
-| Expose capabilities | `ouro/adapters/plugins/host.py` | The host takes a capability snapshot for each attempt. The SDK is independent of host implementation types. |
+| Expose capabilities | [Bootstrap](../../ouro/bootstrap.py) | `EngineSnapshot` combines native tools, routes and reviewers with a pinned plugin catalog. The engine injects the snapshot factory into sessions, settings and execution. |
+| Publish plugin contributions | [ExtensionHost](../../ouro/adapters/plugins/host.py) | The host loads packages and drains readers when packages retire. Agent profile edits and user MCP changes refresh only the native tool inventory. |
 | Query live views | `ouro/app/engine.py` | `observe` projects snapshots, histories, interactions and run state. The server serializes each event as an SSE frame. |
 | Attach a window | `ouro/server/client.py` | Endpoint discovery and local authentication precede the snapshot-first subscription. |
 | Recycle a tree | `OuroEngine.trash_tree` | The engine stops members in scope. SQLite compares the confirmed member identities within the transaction that publishes the recovery record. |
 
 The composition root wires concrete storage, provider, tool and extension implementations. Domain code uses the standard library. Application use cases depend on inner contracts. The SQLite adapter maps those contracts to indexed columns, transactions and resource files.
 
-The normalized database identifies its layout with SQLite application ID and user version 12. Session archive manifests use [version 7](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
+The normalized database identifies its layout with SQLite application ID and user version 13. Session archive manifests use [version 8](../specs/data-transfer.md). The database adapter opens its own layout and creates a fresh database for a new home.
 
 ## Terminal host
 
@@ -41,7 +42,7 @@ The normalized database identifies its layout with SQLite application ID and use
 
 | Domain | Responsibility and dependency direction |
 |---|---|
-| [runtime](../../ouro/tui/runtime/) | `HostClient` owns window selection and the lifetime of its client. `SessionGateway` sends engine requests. `ConfigGateway` handles static local configuration, accounts and offline transfer. Stream decoding, projections and `WindowState` are independent of Textual. |
+| [runtime](../../ouro/tui/runtime/) | `HostClient` and the window share one `SessionState` for selection, workspace and permissions. `SessionGateway` sends engine requests. `ConfigGateway` handles static local configuration, accounts and offline transfer. Stream decoding, projections and `WindowState` are independent of Textual. |
 | [terminal](../../ouro/tui/terminal/) | Startup, drivers, clipboard, Strip composition, wrapping, presentation, theme tokens and TCSS. Startup postpones framework imports until terminal handoff. |
 | [ui](../../ouro/tui/ui/) | Generic choice lists, editors, forms and widgets. Only the standard library, Textual, Rich and terminal primitives are available here. |
 | [workspace](../../ouro/tui/workspace/) | [`Workspace`](../../ouro/tui/workspace/assembly.py) connects the flows for a [window](../../ouro/tui/workspace/window.py). Session and history flows install observations and page the transcript. Input and completion handle drafts, files and commands. The composer, conversation, interaction panels and welcome pages communicate through messages and narrow callbacks. |

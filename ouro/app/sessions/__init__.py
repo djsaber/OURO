@@ -8,7 +8,7 @@ from ouro.app.extensions import HookRunner
 from ouro.kernel.cancellation import run_blocking
 from ouro.kernel.errors import ConflictError, MissingRecordError
 from ouro.kernel.message import MessageRecord
-from ouro.kernel.ports.extensions import ExtensionHostPort, SkillPackage
+from ouro.kernel.ports.extensions import Capabilities, SkillPackage
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
 from ouro.kernel.session import (
     CatalogEntry,
@@ -45,7 +45,7 @@ class Sessions:
         ledger: SessionLedgerPort,
         query: SessionQueryPort,
         events: EventBus,
-        host: ExtensionHostPort,
+        capabilities: Capabilities,
         wake: Callable[[str], None],
         files: InputFiles,
         release_prepared: Callable[[str, tuple[str, ...]], None],
@@ -54,7 +54,7 @@ class Sessions:
         self.ledger = ledger
         self.query = query
         self.events = events
-        self.host = host
+        self.capabilities = capabilities
         self.wake = wake
         self.files = files
         self.resources = files.resources
@@ -169,7 +169,7 @@ class Sessions:
     async def _admit(
         self, session: SessionSnapshot, item: QueuedInput, *, prepared: bool = False
     ) -> QueuedInput:
-        with closing(self.host.snapshot()) as snapshot:
+        with closing(self.capabilities()) as snapshot:
             policy_input = item.payload.copy()
             async for _, decision in HookRunner().decisions(
                 snapshot, "on_input", session, policy_input
@@ -294,7 +294,7 @@ class Sessions:
         with source as updates:
             while True:
                 event = await updates.get()
-                with closing(self.host.snapshot()) as snapshot:
+                with closing(self.capabilities()) as snapshot:
                     if not snapshot.hooks_for("on_event", active_modes=None):
                         continue
                     try:

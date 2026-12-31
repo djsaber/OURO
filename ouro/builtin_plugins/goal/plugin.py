@@ -32,7 +32,8 @@ def current(session: Session) -> GoalRecord | None:
 def edit(goal: GoalRecord, *, rotate: bool = False) -> ModeEdit:
     return ModeEdit(
         "goal",
-        asdict(goal) | {"usage_key": goal.goal_id if goal.status == "active" else None},
+        asdict(goal),
+        usage_binding=goal.goal_id if goal.status == "active" else None,
         exclusive=goal.status != "complete",
         rotate=rotate,
     )
@@ -77,7 +78,7 @@ def create(session: Session, objective: str, budget: int | None, *, command: boo
         else replace(
             output,
             content=prompts.goal_tool_result(goal, tokens_used=0),
-            decision_summary="Goal created and active.",
+            notice="Goal created and active.",
         )
     )
 
@@ -169,7 +170,7 @@ async def update_goal(call: ToolCall) -> Result:
     output = report(call.session, updated, edit(updated, rotate=True))
     return replace(
         output,
-        decision_summary=f"Goal status is now {updated.status}.",
+        notice=f"Goal status is now {updated.status}.",
         content=prompts.goal_tool_result(
             updated, tokens_used=call.session.tokens_used(updated.goal_id)
         ),
@@ -294,7 +295,6 @@ def register(context_: PluginContext) -> PluginRegistration:
                     "goal-create",
                     "goal-continue",
                     "goal-updated",
-                    "goal-cancelled",
                 ),
             ),
         ),

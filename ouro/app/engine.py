@@ -43,6 +43,7 @@ class OuroEngine:
     ) -> None:
         self.sessions = sessions
         self.runs = runs
+        self.snapshot = runs.capabilities
         self.plugins = plugins
         self.recovery = recovery
         self.agents = recovery.agents
@@ -212,7 +213,7 @@ class OuroEngine:
         )
 
     def capabilities(self) -> dict[str, Any]:
-        with closing(self.plugins.host.snapshot()) as capabilities:
+        with closing(self.snapshot()) as capabilities:
             _, policy = self.agents.config.profiles()
             return {
                 "tools": [

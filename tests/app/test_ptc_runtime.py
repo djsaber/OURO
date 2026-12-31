@@ -490,7 +490,7 @@ async def test_exit_plan_mode_native_and_real_monty(tmp_path, ptc, violate, larg
         run = await engine.runs.serve_one()
         assert run.status == "suspended", run.error
         [waiting] = engine.sessions.query.get_active_tool_batch(sid, run.run_id).latest
-        assert waiting.arguments == args and waiting.interaction["request"]["plan"] == plan
+        assert waiting.arguments == args and waiting.interaction["request"]["body"] == plan
         event = {"kind": "answer", "value": {"action": "accept", "option": "B"}}
         done = await engine.runs.resume(
             sid, run.run_id, expected_call=waiting, answers={waiting.tool_call_id: event}
@@ -500,7 +500,7 @@ async def test_exit_plan_mode_native_and_real_monty(tmp_path, ptc, violate, larg
         assert done.checkpoint.tool_count == 1
         [result] = receipts(engine, sid)
         assert result["is_error"] == violate
-        assert "decision_summary" not in result["result"]
+        assert "notice" not in result["result"]
         text = result["result"]["content"]
         if ptc and not violate:
             assert json.loads(text) == "B"

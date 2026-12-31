@@ -349,7 +349,7 @@ async def test_tui_status_line_shows_read_only_subagent_approval_and_unattended_
             return run
 
         async def child(owner, profile):
-            with closing(engine.plugins.host.snapshot()) as catalog:
+            with closing(engine.snapshot()) as catalog:
                 link = engine.agents.spawn_host(
                     owner.session_id,
                     owner.run_id,

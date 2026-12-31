@@ -21,18 +21,11 @@ from ouro.sdk.plugins import (
     ToolCall,
 )
 from ouro.sdk.plugins.interactions import (
-    PlanConfirmationAnswer,
-    PlanConfirmationRequest,
-    PlanOption,
+    ReviewAnswer,
+    ReviewOption,
+    ReviewRequest,
 )
 
-_BLOCKED_IN_PLAN = frozenset(
-    {
-        "ouro.host/tools/SpawnAgent",
-        "ouro.host/tools/SendAgentMessage",
-        "ouro.host/tools/InterruptAgent",
-    }
-)
 _PLAN_DENY = {"deny": "Plan mode permits read-only tools and edits to the designated plan file."}
 
 ENTER_PLAN_MODE_DESCRIPTION = (
@@ -89,9 +82,7 @@ def register(context: PluginContext) -> PluginRegistration:
         action = argument.strip().lower()
         state = session.modes.get("plan", {})
         if action == "off":
-            return Result(
-                _PLAN_ENDED, edits=(ModeEdit("plan", None),) if state else (), command_notice=""
-            )
+            return Result(_PLAN_ENDED, edits=(ModeEdit("plan", None),) if state else (), notice="")
         if action == "status":
             phase = "active" if state else "inactive"
             return Result(
@@ -101,13 +92,11 @@ def register(context: PluginContext) -> PluginRegistration:
         if result.is_error:
             return result
         notice = "" if action in {"", "on"} else "Send the planning request as a separate message."
-        return replace(result, command_notice=notice)
+        return replace(result, notice=notice)
 
     async def enter_tool(call: ToolCall) -> Result:
         result = enter(call.session)
-        return (
-            result if result.is_error else replace(result, decision_summary="Plan mode is active.")
-        )
+        return result if result.is_error else replace(result, notice="Plan mode is active.")
 
     async def exit_tool(call: ToolCall) -> Result | Question:
         state = call.session.modes.get("plan")
@@ -118,10 +107,10 @@ def register(context: PluginContext) -> PluginRegistration:
         if error:
             return Result(error, is_error=True)
         if call.question is None:
-            options = tuple(PlanOption.from_json(v) for v in call.arguments.get("options", []))
-            return Question(PlanConfirmationRequest(path, plan, options).to_json(), "plan")
-        request = PlanConfirmationRequest.from_json(call.question)
-        if (request.plan_path, request.plan) != (path, plan):
+            options = tuple(ReviewOption.from_json(v) for v in call.arguments.get("options", []))
+            return Question(ReviewRequest(path, plan, options).to_json(), "plan")
+        request = ReviewRequest.from_json(call.question)
+        if (request.reference, request.body) != (path, plan):
             return Result(
                 "The plan has changed. Submit the current file for review.", is_error=True
             )
@@ -141,7 +130,7 @@ def register(context: PluginContext) -> PluginRegistration:
             }
         else:
             try:
-                review = PlanConfirmationAnswer.from_json(answer.get("value", answer))
+                review = ReviewAnswer.from_json(answer.get("value"))
             except ValueError as exc:
                 return Question(replace(request, error=str(exc)).to_json(), "plan")
             if (
@@ -160,7 +149,7 @@ def register(context: PluginContext) -> PluginRegistration:
                     f"Plan {review.action}: {review.feedback or ''}",
                     {"phase": "active", "action": review.action, "feedback": review.feedback},
                     is_error=True,
-                    decision_summary=(
+                    notice=(
                         f"User requested {review.action}. Plan mode remains active. {feedback}"
                     ),
                 )
@@ -193,14 +182,14 @@ def register(context: PluginContext) -> PluginRegistration:
             ),
             data | {"phase": "inactive", "plan_path": path, "plan": plan},
             edits=(ModeEdit("plan", None),),
-            decision_summary=decision,
+            notice=decision,
         )
 
     async def prefix(session: Session, event: Data) -> Data:
         return {"prefix": _PLAN_INSTRUCTIONS.format(plan_path=session.modes["plan"]["plan_path"])}
 
     async def gate(session: Session, event: Data) -> Data | None:
-        if event["identity"] in _BLOCKED_IN_PLAN:
+        if event["controls_agents"]:
             return _PLAN_DENY
         if event["effect"] in {"read_only", "control"}:
             return None
@@ -255,5 +244,5 @@ def register(context: PluginContext) -> PluginRegistration:
             Hook("before_model_request", prefix, when_mode="plan"),
             Hook("before_tool_call", gate, when_mode="plan", phase="guard"),
         ),
-        (SessionMode("plan", "primary_behavior", projection_tags=("plan-context",)),),
+        (SessionMode("plan", "primary_behavior"),),
     )

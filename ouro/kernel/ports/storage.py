@@ -14,8 +14,8 @@ from ..message import MessagePage, MessageRecord, ResourceRef, RunResult
 from ..run import RunRecord
 from ..session import (
     CatalogEntry,
-    CommandInputs,
     HistoryEdit,
+    InputDisposition,
     InputReceipt,
     ModeMutation,
     QueuedInput,
@@ -158,7 +158,7 @@ class SessionLedgerPort(Protocol):
         expected_epoch: int,
         inputs: tuple[QueuedInput, ...] = (),
         abort_run: str | None = None,
-        command_inputs: CommandInputs | None = None,
+        command_inputs: InputDisposition | None = None,
     ) -> SessionModeState: ...
 
 
@@ -174,7 +174,6 @@ class ContextQueryPort(Protocol):
         limit: int = 100,
     ) -> MessagePage: ...
     def get_run(self, session_id: str, run_id: str) -> RunRecord: ...
-    def has_mode_context(self, session_id: str, stamp: str) -> bool: ...
     def compaction_boundary(self, session_id: str, compaction_id: str) -> tuple[int, str]:
         """Return the covered message sequence and the summary replacing that prefix."""
         ...

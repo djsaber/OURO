@@ -275,17 +275,17 @@ _OURO_TUI_CSS = """
         border-right: solid $ouro-border-focus;
     }
 
-    #plan-confirmation-panel {
+    #review-panel {
         max-height: 24;
         overflow: hidden;
     }
 
-    #plan-confirmation-title {
+    #review-title {
         height: 1;
         margin-bottom: 1;
     }
 
-    #plan-confirmation-document {
+    #review-document {
         height: auto;
         max-height: 12;
         overflow-y: auto;
@@ -296,11 +296,11 @@ _OURO_TUI_CSS = """
         scrollbar-gutter: auto;
     }
 
-    #plan-confirmation-body {
+    #review-body {
         height: auto;
     }
 
-    #plan-confirmation-controls {
+    #review-controls {
         margin-top: 1;
     }
 

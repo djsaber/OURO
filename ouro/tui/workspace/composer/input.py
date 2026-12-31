@@ -40,7 +40,7 @@ class Composer(ElementTextArea):
     )
     QUESTION_PLACEHOLDER = "Choose an option above…"
     FREEFORM_PLACEHOLDER = "Type another answer…"
-    PLAN_FEEDBACK_PLACEHOLDER = "Describe the requested plan changes…"
+    REVIEW_FEEDBACK_PLACEHOLDER = "Describe the requested changes…"
     BINDINGS = [
         Binding("enter", "submit", "Send", show=False, priority=True),
         Binding("ctrl+g", "submit_steer", "Guide", show=False, priority=True),

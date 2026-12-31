@@ -425,7 +425,7 @@ class TuiSessionControlStatus:
 class TuiPluginCommandExecution:
     content: str
     data: Mapping[str, object]
-    command_notice: str | None = None
+    notice: str | None = None
     run_results: tuple[RunResult, ...] = ()
 
 

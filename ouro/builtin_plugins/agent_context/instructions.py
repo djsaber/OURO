@@ -1,7 +1,6 @@
 """Discover reusable Agent instructions for one request workspace."""
 
 import logging
-import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,13 +29,13 @@ class AgentInstructionLoader:
     def __init__(
         self,
         *,
-        ouro_home: str | Path | None = None,
+        ouro_home: Path,
         user_home: str | Path | None = None,
         max_bytes: int = DEFAULT_MAX_INSTRUCTION_BYTES,
     ) -> None:
         if max_bytes < 1:
             raise ValueError("max_bytes must be positive")
-        self.ouro_home = _resolve_ouro_home(ouro_home)
+        self.ouro_home = ouro_home.expanduser().resolve()
         self.user_home = _resolve_user_home(
             ouro_home=self.ouro_home,
             user_home=user_home,
@@ -103,12 +102,6 @@ class AgentInstructionLoader:
                 break
             current = current.parent
         return tuple(path / INSTRUCTION_FILE_NAME for path in reversed(chain))
-
-
-def _resolve_ouro_home(value: str | Path | None) -> Path:
-    configured = value if value is not None else os.environ.get("OURO_HOME")
-    root = Path(configured) if configured is not None else Path.home() / ".ouro"
-    return root.expanduser().resolve()
 
 
 def _resolve_user_home(

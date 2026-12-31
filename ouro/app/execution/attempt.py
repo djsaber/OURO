@@ -6,18 +6,18 @@ from typing import Self
 from ouro.app.context.history import RunHistory
 from ouro.app.events import EventBus, SessionActivity
 from ouro.kernel.driver import RunDriver
-from ouro.kernel.ports.extensions import CapabilitySnapshot, ExtensionHostPort
+from ouro.kernel.ports.extensions import Capabilities, CapabilitySnapshot
 from ouro.kernel.run import RunCheckpoint, RunRecord
 
 
 class RunAttempt:
     """Own one session's execution lock and capability lease for one uninterrupted attempt."""
 
-    def __init__(self, session_id: str, events: EventBus, host: ExtensionHostPort) -> None:
+    def __init__(self, session_id: str, events: EventBus, capabilities: Capabilities) -> None:
         self.session_id = session_id
         self.history = RunHistory()
         self.events = events
-        self.host = host
+        self.capabilities = capabilities
         self._stack = AsyncExitStack()
         self.snapshot: CapabilitySnapshot
         self.activity: SessionActivity
@@ -30,7 +30,7 @@ class RunAttempt:
         try:
             self.activity = self._stack.enter_context(self.events.session(self.session_id))
             await self._stack.enter_async_context(self.activity.lock)
-            self.snapshot = self.host.snapshot()
+            self.snapshot = self.capabilities()
             self._stack.callback(self._close_snapshot)
             self._stack.callback(self.activity.stream.reset)
             return self
@@ -43,11 +43,11 @@ class RunAttempt:
 
     def begin_decision(self) -> None:
         previous = self.snapshot
-        self.snapshot = self.host.snapshot()
+        self.snapshot = self.capabilities()
         previous.close()
 
     def driver(self, driver_id: str) -> RunDriver:
-        snapshot = self._stack.enter_context(closing(self.host.snapshot()))
+        snapshot = self._stack.enter_context(closing(self.capabilities()))
         return snapshot.get_driver(driver_id)
 
     def cancel(self) -> bool:

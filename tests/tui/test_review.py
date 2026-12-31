@@ -5,18 +5,18 @@ import pytest
 from textual.app import App, ComposeResult
 
 from ouro.sdk.plugins.interactions import (
-    PlanConfirmationAnswer,
-    PlanConfirmationRequest,
-    PlanOption,
+    ReviewAnswer,
+    ReviewOption,
+    ReviewRequest,
 )
 from ouro.tui.runtime.models import PendingInteraction
-from ouro.tui.workspace.interactions.plan import PlanConfirmationPanel, project_plan_confirmation
+from ouro.tui.workspace.interactions.review import ReviewPanel, project_review
 
 
 def _interaction(*, plugin_class: Literal["builtin", "user"] = "builtin") -> PendingInteraction:
-    request = PlanConfirmationRequest(
-        plan_path="C:/private/session/plan.md",
-        plan="# Plan\n\n1. Inspect.\n2. Implement.\n3. Verify.",
+    request = ReviewRequest(
+        reference="C:/private/session/plan.md",
+        body="# Plan\n\n1. Inspect.\n2. Implement.\n3. Verify.",
     )
     return PendingInteraction(
         kind="question",
@@ -31,17 +31,17 @@ def _interaction(*, plugin_class: Literal["builtin", "user"] = "builtin") -> Pen
 
 
 @pytest.mark.parametrize("plugin_class", ["builtin", "user"])
-def test_project_plan_confirmation_uses_public_type_without_product_identity(plugin_class) -> None:
-    projected = project_plan_confirmation(_interaction(plugin_class=plugin_class))
+def test_project_review_uses_public_type_without_product_identity(plugin_class) -> None:
+    projected = project_review(_interaction(plugin_class=plugin_class))
 
     assert projected is not None
-    assert projected.plan == "# Plan\n\n1. Inspect.\n2. Implement.\n3. Verify."
+    assert projected.body == "# Plan\n\n1. Inspect.\n2. Implement.\n3. Verify."
 
 
-@pytest.mark.parametrize("payload", [{"type": "plan_confirmation"}, {"type": "unknown"}, "text"])
+@pytest.mark.parametrize("payload", [{"type": "review"}, {"type": "unknown"}, "text"])
 def test_invalid_or_unrecognized_confirmation_uses_generic_input(payload) -> None:
     interaction = replace(_interaction(), request=payload)
-    assert project_plan_confirmation(interaction) is None
+    assert project_review(interaction) is None
 
 
 class ReviewApp(App[None]):
@@ -51,26 +51,26 @@ class ReviewApp(App[None]):
         self.feedback_requests = 0
 
     def compose(self) -> ComposeResult:
-        yield PlanConfirmationPanel()
+        yield ReviewPanel()
 
-    def on_plan_confirmation_panel_completed(self, event: PlanConfirmationPanel.Completed) -> None:
+    def on_review_panel_completed(self, event: ReviewPanel.Completed) -> None:
         self.answers.append(event.answer)
 
-    def on_plan_confirmation_panel_feedback_requested(self) -> None:
+    def on_review_panel_feedback_requested(self) -> None:
         self.feedback_requests += 1
 
 
 async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback():
-    request = PlanConfirmationRequest(
+    request = ReviewRequest(
         "plan.md",
         "Choose a backup",
-        (PlanOption("Local"), PlanOption("Remote", "Encrypted")),
+        (ReviewOption("Local"), ReviewOption("Remote", "Encrypted")),
         error="Choose a destination",
     )
     app = ReviewApp()
     async with app.run_test(size=(64, 19)) as pilot:
-        panel = app.query_one(PlanConfirmationPanel)
-        panel.show_request(PlanConfirmationRequest.from_json(request.to_json()))
+        panel = app.query_one(ReviewPanel)
+        panel.show_request(ReviewRequest.from_json(request.to_json()))
         await pilot.press("enter", "down", "escape")
         assert panel.selected_action == "accept" and not app.answers
         await pilot.press("enter", "down", "enter", "enter")
@@ -87,7 +87,7 @@ async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback(
         panel.accept_feedback("Duplicate")
         await pilot.pause()
         assert app.answers[1:] == [{"action": "revise", "feedback": "Include recovery"}]
-        panel.show_request(replace(request, options=(PlanOption("Local"),)))
+        panel.show_request(replace(request, options=(ReviewOption("Local"),)))
         await pilot.press("enter")
         assert app.answers[-1] == {"action": "accept", "option": "Local"}
         panel.resume()
@@ -102,7 +102,7 @@ async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback(
     "invalid",
     [
         {"type": "other"},
-        {"plan": None},
+        {"body": None},
         {"error": 7},
         {"options": {}},
         {"options": ["A"]},
@@ -114,10 +114,10 @@ async def test_plan_option_can_be_reconsidered_and_a_revision_requires_feedback(
     ],
 )
 def test_invalid_plan_wire_values_cannot_offer_a_decision(invalid):
-    payload = PlanConfirmationRequest("plan.md", "Back up the project").to_json() | invalid
+    payload = ReviewRequest("plan.md", "Back up the project").to_json() | invalid
     with pytest.raises(ValueError):
-        PlanConfirmationRequest.from_json(payload)
-    assert project_plan_confirmation(replace(_interaction(), request=payload)) is None
+        ReviewRequest.from_json(payload)
+    assert project_review(replace(_interaction(), request=payload)) is None
 
 
 @pytest.mark.parametrize(
@@ -131,4 +131,4 @@ def test_invalid_plan_wire_values_cannot_offer_a_decision(invalid):
 )
 def test_plan_answer_rejects_invalid_actions_and_metadata(invalid):
     with pytest.raises(ValueError):
-        PlanConfirmationAnswer.from_json(invalid)
+        ReviewAnswer.from_json(invalid)

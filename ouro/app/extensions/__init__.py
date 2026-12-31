@@ -10,7 +10,7 @@ from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort
 from ouro.kernel.redaction import redact_text
 from ouro.kernel.session import (
     ActiveMode,
-    CommandInputs,
+    InputDisposition,
     ModeMutation,
     QueuedInput,
     SessionModeState,
@@ -67,6 +67,7 @@ class SessionMode:
         state: JsonObject | None,
         *,
         rotate: bool = False,
+        usage_binding: str | None = None,
         exclusive: bool = True,
     ) -> ModeMutation:
         spec = snapshot.get_mode(mode_id)
@@ -84,6 +85,7 @@ class SessionMode:
                 state,
                 branch_policy=spec.branch_policy,
                 projection_tags=spec.projection_tags,
+                usage_binding=usage_binding,
             )
             if state is not None
             else None
@@ -108,6 +110,9 @@ class SessionMode:
             state = edit.get("state")
             if state is not None and not isinstance(state, dict):
                 raise ValueError("invalid mode state")
+            binding = edit.get("usage_binding")
+            if binding is not None and not isinstance(binding, str):
+                raise ValueError("invalid usage binding")
             changes.append(
                 cls.mutation(
                     snapshot,
@@ -116,6 +121,7 @@ class SessionMode:
                     mode,
                     state,
                     rotate=edit.get("rotate") is True,
+                    usage_binding=binding,
                     exclusive=edit.get("exclusive") is not False,
                 )
             )
@@ -135,7 +141,11 @@ class SessionMode:
             if m.owner_id == owner
         )
         return cls.commit(
-            ledger, query, session, changes, command_inputs=CommandInputs(owner, "withdraw")
+            ledger,
+            query,
+            session,
+            changes,
+            command_inputs=InputDisposition(owner, "cancelled"),
         )
 
     @staticmethod
@@ -145,7 +155,7 @@ class SessionMode:
         session: SessionSnapshot,
         changes: tuple[ModeMutation, ...],
         inputs: tuple[QueuedInput, ...] = (),
-        command_inputs: CommandInputs | None = None,
+        command_inputs: InputDisposition | None = None,
     ) -> tuple[SessionModeState, str | None]:
         released = {change.release_activation for change in changes if change.release_activation}
         run_id = session.state.active_run_id

@@ -1,6 +1,6 @@
 # Write an OURO plugin
 
-A Python package exposes `register(context)` from `plugin.py`. The engine imports this entry point when activating the package. The context provides its owner ID, package directory, private data directory, configuration, credential lookup and tool invalidation callback. The registration describes capabilities, hooks and session modes, and engine extensions. See the [SDK](../../ouro/sdk/plugins/__init__.py).
+A Python package exposes `register(context)` from `plugin.py`. The engine imports this entry point when activating the package. The context provides its owner ID, package directory, private data directory, selected OURO home, configuration, credential lookup and tool invalidation callback. Use `context.data_dir` for plugin data. The built-in `agent_context` package discovers workspace instructions relative to `context.home`. The registration describes capabilities, hooks and session modes, and engine extensions. See the [SDK](../../ouro/sdk/plugins/__init__.py).
 
 ## Declare a command
 

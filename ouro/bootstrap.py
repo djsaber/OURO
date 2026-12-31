@@ -1,11 +1,12 @@
 """Construct a local engine and its process-scoped resources."""
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 from shutil import rmtree
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ouro.adapters.monty import MontyRuntime, require_runtime
@@ -20,7 +21,15 @@ from ouro.config.provider_settings import ProviderSettings
 from ouro.config.providers.manager import ProviderConfigManager
 from ouro.config.runtime import RuntimeSettingsResolver
 from ouro.kernel.delegation import AgentDefinition
+from ouro.kernel.driver import RunDriver
 from ouro.kernel.host_tools import AGENT_CONTROL_TOOL_NAMES
+from ouro.kernel.ports.extensions import (
+    ApprovalReviewer,
+    CompactionStrategy,
+    HookPoint,
+    HookRegistration,
+    SessionModeSpec,
+)
 from ouro.kernel.ports.provider import ModelProviderFactory
 from ouro.kernel.ports.tools import ToolRuntimePort
 from ouro.kernel.redaction import redact_text
@@ -43,9 +52,93 @@ from ouro.skills.context import SkillDirectory
 from ouro.skills.management import SkillManagement, WorkspaceSkills
 
 if TYPE_CHECKING:
+    from ouro.adapters.plugins.host import Catalog
     from ouro.adapters.plugins.store import PluginStore
     from ouro.app.engine import OuroEngine
     from ouro.kernel.ports.provider import ProviderCheckResult
+
+
+@dataclass(slots=True)
+class NativeRegistry:
+    definitions: Callable[[], dict[str, ToolDefinition]]
+    runtimes: Callable[[Mapping[str, ToolDefinition]], Mapping[str, ToolRuntimePort]]
+    revision: Callable[[], object]
+    providers: Mapping[str, ModelProviderFactory]
+    resolve: Callable[[str, Mapping[str, ModelProviderFactory]], ModelProviderFactory]
+    reviewers: Mapping[str, ApprovalReviewer]
+    _revision: object = field(default_factory=object, init=False)
+    _tools: dict[str, ToolDefinition] = field(default_factory=dict, init=False)
+
+    def tools(self, catalog: Catalog) -> Mapping[str, ToolDefinition]:
+        revision = self.revision()
+        if revision != self._revision:
+            self._tools = self.definitions()
+            self._revision = revision
+        if clashes := self._tools.keys() & catalog.tools.keys():
+            raise ValueError(f"duplicate contribution: {min(clashes)}")
+        return MappingProxyType({**self._tools, **catalog.tools})
+
+    def validate(self, catalog: Catalog) -> None:
+        self.tools(catalog)
+        clashes = (
+            self.providers.keys() & catalog.providers.keys()
+            | self.reviewers.keys() & catalog.approval_reviewers.keys()
+        )
+        if clashes:
+            raise ValueError(f"duplicate contribution: {min(clashes)}")
+
+
+class EngineSnapshot:
+    """Pin a plugin generation and a read-only native tool inventory for one reader."""
+
+    def __init__(self, native: NativeRegistry, catalog: Catalog) -> None:
+        self.catalog = catalog
+        self.tools = native.tools(catalog)
+        self.runtimes = MappingProxyType({**native.runtimes(self.tools), **catalog.runtimes})
+        self.resolve = native.resolve
+        self.providers = MappingProxyType({**native.providers, **catalog.providers})
+        self.reviewers = MappingProxyType({**native.reviewers, **catalog.approval_reviewers})
+        self.skills = catalog.skills
+        self.compaction_strategies = tuple(catalog.compactions)
+        self.approval_reviewers = tuple(self.reviewers)
+        self.commands = catalog.commands
+        self.closed = False
+        catalog.acquire()
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.catalog.release()
+
+    def hooks_for(
+        self, point: HookPoint, *, active_modes: frozenset[str] | None
+    ) -> tuple[HookRegistration, ...]:
+        return tuple(
+            h
+            for h in self.catalog.hooks
+            if h.point == point
+            and (active_modes is None or not h.when_mode or h.when_mode in active_modes)
+        )
+
+    def get_mode(self, mode_id: str) -> SessionModeSpec | None:
+        return self.catalog.modes.get(mode_id)
+
+    def tool_runtime(self, name: str) -> ToolRuntimePort | None:
+        return self.runtimes.get(name)
+
+    def get_provider(self, protocol: str) -> ModelProviderFactory:
+        if protocol in self.providers:
+            return self.providers[protocol]
+        return self.resolve(protocol, self.providers)
+
+    def get_driver(self, driver_id: str) -> RunDriver:
+        return self.catalog.drivers[driver_id]
+
+    def get_compaction(self, strategy_id: str) -> CompactionStrategy:
+        return self.catalog.compactions[strategy_id]
+
+    def get_approval_reviewer(self, reviewer_id: str) -> ApprovalReviewer | None:
+        return self.reviewers.get(reviewer_id)
 
 
 def build_engine(
@@ -54,8 +147,7 @@ def build_engine(
     providers: Mapping[str, ModelProviderFactory] | None = None,
     agents: Mapping[str, AgentDefinition] | None = None,
 ) -> OuroEngine:
-    from ouro.adapters.plugins.host import ExtensionHost, NativeCatalog, NativeModels, NativeTools
-    from ouro.adapters.plugins.instructions import AgentInstructionLoader
+    from ouro.adapters.plugins.host import ExtensionHost
     from ouro.adapters.sqlite import SESSION_ACCESS_LOCK, SQLiteStore
     from ouro.app.agents import Agents, AgentTools
     from ouro.app.agents.delegation import AgentConfiguration
@@ -108,7 +200,6 @@ def build_engine(
             ),
         )
         stack.push_async_callback(routes.close)
-        model_routes = NativeModels(providers or {}, routes.resolve)
         profiles = AgentDefinitionsConfigManager(root)
 
         current_profiles = partial(agent_profiles, profiles, agents)
@@ -178,26 +269,26 @@ def build_engine(
                 validate_arguments=False,
             )
 
-        instructions = AgentInstructionLoader(ouro_home=root)
-
         packages = plugin_store(root)
 
-        native = NativeCatalog(
-            NativeTools(
-                tools,
-                runtimes,
-                lambda: (runtime.revision(), profiles.file.revision()),
-                approval_reviewers={BUILTIN_RULES_REVIEWER_ID: RuleApprovalReviewer()},
-            ),
-            model_routes,
-            (),
-            {},
-            store.usage.bound_tokens,
-            delegation.requirement,
-            connect,
-            instructions.render,
+        native = NativeRegistry(
+            tools,
+            runtimes,
+            lambda: (runtime.revision(), profiles.file.revision()),
+            providers or {},
+            routes.resolve,
+            {BUILTIN_RULES_REVIEWER_ID: RuleApprovalReviewer()},
         )
-        host = ExtensionHost(packages, native)
+        host = ExtensionHost(
+            packages,
+            tokens=store.usage.bound_tokens,
+            requirement=delegation.requirement,
+            mcp=connect,
+            validate=native.validate,
+        )
+
+        def capabilities() -> EngineSnapshot:
+            return EngineSnapshot(native, host.current_catalog())
 
         session_policy = SessionPolicy(delegation, prompts, routes, settings)
         context = ContextBuilder(
@@ -235,12 +326,12 @@ def build_engine(
                 partial(settings.program_directory, run_code),
             ),
         )
-        runs = RunEngine(events, host, pipeline, scheduler, session_policy.budget)
+        runs = RunEngine(events, capabilities, pipeline, scheduler, session_policy.budget)
         sessions = Sessions(
             store.ledger,
             store.query,
             events,
-            host,
+            capabilities,
             scheduler.wake,
             files,
             store.resources.release_prepared,
@@ -256,7 +347,7 @@ def build_engine(
             Settings(
                 settings,
                 store.query,
-                host,
+                capabilities,
                 routes.invocation,
                 mcp,
                 policies.catalog,

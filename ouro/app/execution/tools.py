@@ -363,6 +363,7 @@ class ToolBatchExecutor:
             "name": call.tool_name,
             "identity": definition.identity,
             "effect": definition.execution_effect,
+            "controls_agents": definition.controls_agents,
             "arguments": auth.call.arguments,
         }
 
@@ -584,16 +585,6 @@ class ToolBatchExecutor:
                 if result.session_observation is not None:
                     running = running.with_host(session_observation=result.session_observation)
                     result = replace(result, session_observation=None)
-                if "decision_summary" in result.result:
-                    payload = result.result.copy()
-                    summary = payload.pop("decision_summary")
-                    result = replace(result, result=payload)
-                    if (
-                        running.host.get("exclusive")
-                        and isinstance(summary, str)
-                        and len(summary) <= 512
-                    ):
-                        running = running.with_host(decision_summary=summary)
                 self.persist(attempt, (replace(running, status="completed"),), (result,))
             else:
                 self.persist(attempt, (result,))

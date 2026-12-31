@@ -358,10 +358,8 @@ class Commands:
                     markup=False,
                 )
                 return
-            command_output = (
-                result.content if result.command_notice is None else result.command_notice
-            )
-            command_data = result.data if result.command_notice is None else None
+            command_output = result.content if result.notice is None else result.notice
+            command_data = result.data if result.notice is None else None
             has_command_presentation = bool(command_output or command_data)
             if (
                 has_command_presentation

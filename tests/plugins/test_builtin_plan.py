@@ -11,7 +11,7 @@ from ouro.sdk.plugins import PluginContext, Question, Session, ToolCall
 
 @pytest.mark.parametrize("action", ["revise", "reject", "accept"])
 async def test_review_applies_to_the_exact_plan_and_keeps_unaccepted_work(tmp_path, action):
-    context = PluginContext("plan", tmp_path, tmp_path, {}, lambda: None, lambda workspace: "")
+    context = PluginContext("plan", tmp_path, tmp_path, {}, lambda: None, tmp_path)
     plugin = register(context)
     start = Session("main", "primary", str(tmp_path), {}, "ask", False, None, lambda key: 0, {})
     tools = {tool.name: tool.invoke for tool in plugin.capabilities.tools}
@@ -29,9 +29,11 @@ async def test_review_applies_to_the_exact_plan_and_keeps_unaccepted_work(tmp_pa
     path.parent.mkdir(parents=True)
     path.write_text("Review the patch", encoding="utf8")
     question = await leave(call)
-    assert isinstance(question, Question) and question.data["plan"] == "Review the patch"
+    assert isinstance(question, Question) and question.data["body"] == "Review the patch"
     answered = replace(
-        call, question=question.data, answer={"action": action, "feedback": "Details"}
+        call,
+        question=question.data,
+        answer={"kind": "answer", "value": {"action": action, "feedback": "Details"}},
     )
     result = await leave(answered)
     if action == "accept":

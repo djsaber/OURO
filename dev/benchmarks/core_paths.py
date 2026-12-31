@@ -14,9 +14,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 from time import perf_counter_ns
-from typing import cast
 
-from ouro.adapters.plugins.host import ExtensionHost
 from ouro.bootstrap import build_engine
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.ports.provider import (
@@ -33,6 +31,7 @@ def register(context):
     async def arm(session, argument):
         nonlocal enabled
         enabled = True
+        context.invalidate_tools()
         return Result("armed")
     async def probe(call):
         return Result("ok", {"index": call.arguments["index"]})
@@ -78,7 +77,6 @@ async def sample(home: Path) -> dict[str, int]:
         package = home / "probe"
         package.mkdir()
         (package / "plugin.py").write_text(_PROBE, encoding="utf8")
-        host = engine.plugins.host
         assert {p["name"] for p in engine.plugins.installed() if p["enabled"]} == {
             "goal",
             "plan",
@@ -86,13 +84,11 @@ async def sample(home: Path) -> dict[str, int]:
         }
         engine.plugins.install(package, "benchmark")
         await engine.plugins.configure("benchmark", enabled=True)
-        with closing(host.snapshot()) as previous:
+        with closing(engine.snapshot()) as previous:
             assert "StageZeroProbe" not in previous.tools
-            await engine.plugins.command(sid, "arm")
             started = perf_counter_ns()
-            current_host = cast(ExtensionHost, host)
-            current_host.invalidate_tools()
-            with closing(host.snapshot()) as current:
+            await engine.plugins.command(sid, "arm")
+            with closing(engine.snapshot()) as current:
                 snapshot = perf_counter_ns() - started
                 assert "StageZeroProbe" in current.tools
             assert "StageZeroProbe" not in previous.tools

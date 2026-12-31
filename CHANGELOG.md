@@ -4,7 +4,8 @@ Releases appear newest first. Commands, storage formats, and compatibility notes
 
 ## Unreleased
 
-- Start with a fresh engine home. The engine uses SQLite schema 12, session archive format 7 and host protocol 5. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
+- Start with a fresh engine home. The engine uses SQLite schema 13, session archive format 8 and host protocol 6. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
+- Plugin authors can use document reviews, public result notices and explicit mode usage bindings. User MCP reconnects and agent profile changes preserve the active plugin inventory.
 
 ## 0.5.2 — 2026-12-29
 

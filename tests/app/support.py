@@ -146,7 +146,7 @@ class Harness:
             ToolBatchExecutor(store.ledger, store.query, runtime, store.tool_history),
             files,
         )
-        self.engine = RunEngine(self.events, host, self.pipeline, self.scheduler)
+        self.engine = RunEngine(self.events, host.snapshot, self.pipeline, self.scheduler)
         from functools import partial
 
         from ouro.skills import SkillDirectory
@@ -156,7 +156,7 @@ class Harness:
             store.ledger,
             store.query,
             self.events,
-            host,
+            host.snapshot,
             self.scheduler.wake,
             files,
             store.resources.release_prepared,

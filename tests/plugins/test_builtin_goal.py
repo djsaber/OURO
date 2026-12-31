@@ -78,18 +78,20 @@ async def test_command_owns_guidance_objective_and_one_business_identity():
     assert [item.role for item in result.inputs] == ["harness", "user"]
     assert result.inputs[0].tag == "goal-create" and result.inputs[1].text == "Ship"
     active = apply(start, result)
-    identity = active.modes["goal"]["usage_key"]
+    identity = result.edits[0].usage_binding
     assert identity
     assert (await plugin.command(active, "Duplicate")).is_error
-    paused = apply(active, await plugin.command(active, "pause"))
-    assert paused.modes["goal"]["usage_key"] is None
-    resumed = apply(paused, await plugin.command(paused, "resume"))
-    assert resumed.modes["goal"]["usage_key"] == identity
+    pause = await plugin.command(active, "pause")
+    paused = apply(active, pause)
+    assert pause.edits[0].usage_binding is None
+    resume = await plugin.command(paused, "resume")
+    resumed = apply(paused, resume)
+    assert resume.edits[0].usage_binding == identity
     assert resumed.modes["goal"]["token_budget"] == 20
     updated = await plugin.command(resumed, "replace --no-token-budget Verify")
     assert len(updated.inputs) == 1 and updated.inputs[0].tag == "goal-updated"
     state = apply(resumed, updated)
-    assert state.modes["goal"]["usage_key"] == identity
+    assert updated.edits[0].usage_binding == identity
     assert state.modes["goal"]["token_budget"] is None
     assert state.modes["goal"]["objective"] == "Verify"
     assert not apply(state, await plugin.command(state, "cancel")).modes
@@ -106,7 +108,7 @@ async def test_model_update_matches_the_request_activation_and_preserves_budget(
     stale = await plugin.update_goal(call)
     assert stale.is_error and stale.data["error"] == "stale_goal_update" and not stale.edits
     stopped = await plugin.update_goal(replace(call, request_activations=("live",)))
-    assert stopped.edits[0].exclusive and stopped.edits[0].state["usage_key"] is None
+    assert stopped.edits[0].exclusive and stopped.edits[0].usage_binding is None
     blocked = apply(active, stopped)
     resume = ToolCall(
         blocked, {"status": "active", "report": "Received input"}, request_activations=("live",)
@@ -151,4 +153,4 @@ async def test_continuation_accounts_only_for_bound_attempts(
     else:
         [edit] = result["edits"]
         assert edit["state"]["status"] == expected
-        assert edit["state"]["report"] and edit["state"]["usage_key"] is None
+        assert edit["state"]["report"] and edit["usage_binding"] is None

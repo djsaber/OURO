@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import asdict, replace
@@ -9,11 +9,11 @@ from types import MappingProxyType
 
 from ouro.kernel.driver import RunDriver
 from ouro.kernel.host_tools import require_unreserved_tool_name
+from ouro.kernel.permissions import AuthorizationRequirement
 from ouro.kernel.ports.extensions import (
     ApprovalReviewer,
     CommandSpec,
     CompactionStrategy,
-    HookPoint,
     HookRegistration,
     SessionModeSpec,
     SkillPackage,
@@ -33,35 +33,16 @@ from ouro.kernel.values import JsonObject
 from ouro.sdk import plugins as sdk
 
 from .bridge import (
-    DriverAPI,
     MCPConnection,
     MCPTools,
-    NativeCatalog,
-    NativeModels,
-    NativeTools,
     PluginApprovalReviewer,
     Provider,
     compact,
     drive,
-    request_view,
 )
 from .loader import InProcessPythonLoader
 from .sources import PluginSourceMaterializer, source_provider
 from .store import Package, PluginStore, check_package
-
-__all__ = [
-    "DriverAPI",
-    "ExtensionHost",
-    "MCPConnection",
-    "MCPTools",
-    "NativeCatalog",
-    "NativeModels",
-    "NativeTools",
-    "Provider",
-    "compact",
-    "drive",
-    "request_view",
-]
 
 
 class LoadedPackage:
@@ -151,7 +132,7 @@ class PluginTool:
             or live.binding != definition.binding
         ):
             return None
-        requirement = self.host.native.requirement(session, live)
+        requirement = self.host.requirement(session, live)
         file_scope = self._describe_file_scope(call.arguments)
         return ResolvedToolCall(
             requirement=requirement,
@@ -200,8 +181,6 @@ class PluginTool:
             else None
         )
         payload: JsonObject = {"content": result.content, "structured": result.data}
-        if self.tool.exclusive and result.decision_summary:
-            payload["decision_summary"] = result.decision_summary
         return ToolOutcomeRecord(
             call.batch_id,
             call.tool_call_id,
@@ -209,6 +188,7 @@ class PluginTool:
             payload,
             result.is_error,
             control,
+            notice=result.notice if self.tool.exclusive else None,
         )
 
 
@@ -227,18 +207,17 @@ class Catalog:
 
     def __init__(self, host: ExtensionHost, packages: Mapping[str, LoadedPackage]) -> None:
         self.packages = tuple(packages.values())
-        self._tool_revisions: list[tuple[NativeTools | MCPTools, object]] = []
-        tools = dict(self._read_tools(host.native.tools))
+        self._tool_revisions: list[tuple[MCPTools, object]] = []
+        tools: dict[str, ToolDefinition] = {}
         self.runtimes: dict[str, ToolRuntimePort] = {}
         commands: dict[str, CommandSpec | StandaloneCommandSpec] = {}
         modes: dict[str, SessionModeSpec] = {}
         hooks: list[HookRegistration] = []
-        skills = list(host.native.skills)
-        self.resolve_model = host.native.providers.resolve
-        providers = dict(host.native.providers.routes)
+        skills: list[SkillPackage] = []
+        providers: dict[str, ModelProviderFactory] = {}
         drivers: dict[str, RunDriver] = {}
-        compactions = dict(host.native.compactions)
-        approval_reviewers: dict[str, ApprovalReviewer] = dict(host.native.tools.approval_reviewers)
+        compactions: dict[str, CompactionStrategy] = {}
+        approval_reviewers: dict[str, ApprovalReviewer] = {}
         for owner, loaded in packages.items():
             reg = loaded.registration
             capabilities = reg.capabilities
@@ -319,7 +298,6 @@ class Catalog:
                 self.add(compactions, name, bound_strategy)
             for name, reviewer in reg.extensions.approval_reviewers.items():
                 self.add(approval_reviewers, name, PluginApprovalReviewer(reviewer))
-        self.runtimes.update(host.native.tools.runtimes(tools))
         self.tools = MappingProxyType(tools)
         self.commands = MappingProxyType(commands)
         self.skills = tuple(skills)
@@ -329,8 +307,21 @@ class Catalog:
         self.drivers = MappingProxyType(drivers)
         self.compactions = MappingProxyType(compactions)
         self.approval_reviewers = MappingProxyType(approval_reviewers)
+        if packages:
+            host.validate(self)
 
-    def _read_tools(self, source: NativeTools | MCPTools) -> Mapping[str, ToolDefinition]:
+    def acquire(self) -> None:
+        for package in self.packages:
+            package.readers += 1
+            package.drained.clear()
+
+    def release(self) -> None:
+        for package in self.packages:
+            package.readers -= 1
+            if not package.readers:
+                package.drained.set()
+
+    def _read_tools(self, source: MCPTools) -> Mapping[str, ToolDefinition]:
         # An empty server can publish tools later, including after a reconnect.
         self._tool_revisions.append((source, source.revision()))
         return source.definitions()
@@ -349,62 +340,20 @@ def provider_factory(handler: sdk.Provider, options: JsonObject) -> Provider:
     return Provider(handler, options)
 
 
-class Snapshot:
-    def __init__(self, catalog: Catalog) -> None:
-        self.catalog = catalog
-        self.tools = catalog.tools
-        self.skills = catalog.skills
-        self.compaction_strategies = tuple(catalog.compactions)
-        self.approval_reviewers = tuple(catalog.approval_reviewers)
-        self.commands = catalog.commands
-        self.closed = False
-        for package in catalog.packages:
-            package.readers += 1
-            package.drained.clear()
-
-    def close(self) -> None:
-        if not self.closed:
-            self.closed = True
-            for package in self.catalog.packages:
-                package.readers -= 1
-                if not package.readers:
-                    package.drained.set()
-
-    def hooks_for(
-        self, point: HookPoint, *, active_modes: frozenset[str] | None
-    ) -> tuple[HookRegistration, ...]:
-        return tuple(
-            h
-            for h in self.catalog.hooks
-            if h.point == point
-            and (active_modes is None or not h.when_mode or h.when_mode in active_modes)
-        )
-
-    def get_mode(self, mode_id: str) -> SessionModeSpec | None:
-        return self.catalog.modes.get(mode_id)
-
-    def tool_runtime(self, name: str) -> ToolRuntimePort | None:
-        return self.catalog.runtimes.get(name)
-
-    def get_provider(self, protocol: str) -> ModelProviderFactory:
-        if protocol in self.catalog.providers:
-            return self.catalog.providers[protocol]
-        return self.catalog.resolve_model(protocol, self.catalog.providers)
-
-    def get_driver(self, driver_id: str) -> RunDriver:
-        return self.catalog.drivers[driver_id]
-
-    def get_compaction(self, strategy_id: str) -> CompactionStrategy:
-        return self.catalog.compactions[strategy_id]
-
-    def get_approval_reviewer(self, reviewer_id: str) -> ApprovalReviewer | None:
-        return self.catalog.approval_reviewers.get(reviewer_id)
-
-
 class ExtensionHost:
-    def __init__(self, store: PluginStore, native: NativeCatalog) -> None:
+    def __init__(
+        self,
+        store: PluginStore,
+        *,
+        tokens: Callable[[str, str], int | None],
+        requirement: Callable[[SessionSnapshot, ToolDefinition], AuthorizationRequirement],
+        mcp: MCPConnection,
+        validate: Callable[[Catalog], None],
+    ) -> None:
         self.store = store
-        self.native = native
+        self.tokens, self.requirement = tokens, requirement
+        self.mcp = mcp
+        self.validate = validate
         self.loader = InProcessPythonLoader()
         self.packages: dict[str, LoadedPackage] = {}
         self.catalog = Catalog(self, {})
@@ -413,13 +362,10 @@ class ExtensionHost:
         self.startup_diagnostics: tuple[JsonObject, ...] = ()
         self.retiring: dict[asyncio.Task[None], Path] = {}
 
-    def _current_catalog(self) -> Catalog:
+    def current_catalog(self) -> Catalog:
         if self.catalog.tools_changed():
             self.invalidate_tools()
         return self.catalog
-
-    def snapshot(self) -> Snapshot:
-        return Snapshot(self._current_catalog())
 
     def view(self, session: SessionSnapshot) -> sdk.Session:
         meta = session.meta
@@ -431,7 +377,7 @@ class ExtensionHost:
             meta.approval_mode,
             meta.unattended,
             session.state.active_run_id,
-            partial(self.native.tokens, meta.session_id),
+            partial(self.tokens, meta.session_id),
             {m.mode_id: m.activation_id for m in session.modes.modes},
         )
 
@@ -449,7 +395,7 @@ class ExtensionHost:
             "data": result.data,
             "is_error": result.is_error,
             "run_action": result.run_action,
-            "command_notice": result.command_notice,
+            "notice": result.notice,
             "edits": [asdict(edit) for edit in result.edits],
             "inputs": [asdict(item) for item in result.inputs],
         }
@@ -466,7 +412,7 @@ class ExtensionHost:
                 package,
                 self.store.private_directory(package.owner_id),
                 self.invalidate_tools,
-                self.native.instructions,
+                self.store.root.parent,
                 tuple(
                     slot
                     for slot, spec in self.store.credential_slots(
@@ -484,7 +430,7 @@ class ExtensionHost:
                 self.store.metadata(package.path).get("display_name") or package.owner_id,
             )
             if reg.capabilities.mcp:
-                loaded.remote = await self.native.mcp(package.owner_id, reg.capabilities.mcp, stack)
+                loaded.remote = await self.mcp(package.owner_id, reg.capabilities.mcp, stack)
             for service in reg.extensions.services:
                 stack.push_async_callback(service.close)
                 await service.start()
@@ -546,7 +492,7 @@ class ExtensionHost:
         contributions: JsonObject = {}
         if active:
             capabilities = active.registration.capabilities
-            catalog = self._current_catalog()
+            catalog = self.current_catalog()
             contributions = {
                 "tools": [n for n, t in catalog.tools.items() if t.owner_id == owner],
                 "commands": [c.name for c in capabilities.commands],

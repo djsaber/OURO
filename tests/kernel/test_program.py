@@ -71,7 +71,7 @@ def test_exclusive_diagnostic_never_falls_back_to_raw_output():
     call = ToolCallRecord("b", "c", 1, "Plan", {}).with_host(step=2)
     result = ToolOutcomeRecord(
         *call.key,
-        {"content": "secret", "structured": {"decision_summary": "secret"}},
+        {"content": "secret", "structured": {"notice": "secret"}},
     )
     text = committed_decision(call, result)
     assert "secret" not in text and "committed with success" in text

@@ -180,7 +180,7 @@ async def test_model_batch_preserves_builtin_plugin_and_stdio_result_ownership(t
         )
         connected = await mcp.control(config["server_id"], "start")
         assert connected["status"] == "connected", connected
-        with closing(engine.plugins.host.snapshot()) as snapshot:
+        with closing(engine.snapshot()) as snapshot:
             [echo] = [name for name in snapshot.tools if name.endswith("__echo")]
             names = ("Read", "GetGoal", echo)
             bindings = [snapshot.tools[name].binding for name in names]

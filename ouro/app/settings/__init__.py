@@ -8,7 +8,7 @@ from ouro.kernel.context import ModelRequestHeader, PreparedRequest
 from ouro.kernel.errors import ConfigError
 from ouro.kernel.message import AtomicFrame, MessageRecord
 from ouro.kernel.permissions import ToolPolicyEntry
-from ouro.kernel.ports.extensions import ExtensionHostPort, SkillPackage
+from ouro.kernel.ports.extensions import Capabilities, SkillPackage
 from ouro.kernel.ports.provider import collect_stream
 from ouro.kernel.ports.storage import SessionBundle, SessionQueryPort
 from ouro.kernel.session import SessionMeta
@@ -60,7 +60,7 @@ class Settings:
         self,
         store: SettingsStore,
         query: SessionQueryPort,
-        host: ExtensionHostPort,
+        capabilities: Capabilities,
         invocation_route: Callable[[str, JsonObject, str | None], str],
         mcp: MCPControl,
         tool_policies: Callable[[Mapping[str, ToolDefinition]], tuple[ToolPolicyEntry, ...]],
@@ -71,13 +71,13 @@ class Settings:
         self.skill_control = skill_control
         self.store = store
         self.query = query
-        self.host = host
+        self.capabilities = capabilities
         self.select_invocation = invocation_route
 
     def invocation_route(self, route: str, options: JsonObject, prompt: str | None) -> str:
         try:
             selected = self.select_invocation(route, options, prompt)
-            with closing(self.host.snapshot()) as snapshot:
+            with closing(self.capabilities()) as snapshot:
                 snapshot.get_provider(selected)
             return selected
         except ValueError as exc:
@@ -89,7 +89,7 @@ class Settings:
             new_id(), route, {"session_id": new_id("check"), "purpose": "connection_check"}
         )
         request = PreparedRequest(header, "", (AtomicFrame((MessageRecord("user", "Reply OK."),)),))
-        with closing(self.host.snapshot()) as snapshot:
+        with closing(self.capabilities()) as snapshot:
             async with collect_stream(
                 snapshot.get_provider(route)({}).stream(request)
             ) as collected:
@@ -105,7 +105,7 @@ class Settings:
         return self.store.update(values)
 
     def skills(self, workspace: str | None = None) -> tuple[SkillPackage, ...]:
-        with closing(self.host.snapshot()) as snapshot:
+        with closing(self.capabilities()) as snapshot:
             return self.skill_control.available(workspace, snapshot.skills)
 
     def export(self, session_id: str) -> SessionBundle:

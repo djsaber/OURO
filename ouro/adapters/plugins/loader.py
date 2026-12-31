@@ -18,7 +18,7 @@ class InProcessPythonLoader:
         package: Package,
         data_dir: Path,
         invalidate: Callable[[], None],
-        instructions: Callable[[str | None], str],
+        home: Path,
         required_slots: tuple[str, ...],
     ) -> tuple[str, PluginRegistration]:
         name = f"_ouro_extension_{uuid4().hex}"
@@ -50,7 +50,7 @@ class InProcessPythonLoader:
                 data_dir,
                 freeze_configuration(package.config),
                 invalidate,
-                instructions,
+                home,
                 credential,
             )
             registration = module.register(context)

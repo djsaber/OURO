@@ -198,6 +198,11 @@ class ToolOutcomeRecord:
     control: JsonObject | None = None
     # Transferred to the durable host call alongside the public result.
     session_observation: JsonObject | None = None
+    notice: str | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.notice is not None and (not isinstance(self.notice, str) or len(self.notice) > 512):
+            object.__setattr__(self, "notice", None)
 
     @property
     def key(self) -> tuple[str, str, int]:
@@ -291,6 +296,7 @@ class ToolDefinition:
     owner_id: str | None = None
     display_name: str | None = None
     ptc_by_default: bool = field(default=True, kw_only=True)
+    controls_agents: bool = field(default=False, kw_only=True)
     metadata: JsonObject = field(default_factory=dict, kw_only=True)
     execution_variant: str | None = field(default=None, kw_only=True)
     execution_effect: ToolEffect = field(init=False)

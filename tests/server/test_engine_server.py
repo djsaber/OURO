@@ -271,7 +271,7 @@ async def test_discovery_surfaces_child_engine_startup_error(tmp_path):
     with pytest.raises(
         RuntimeError,
         match=r"local engine exited during startup: unrecognized ouro\.db format "
-        r"\(schema version 10, expected 12",
+        r"\(schema version 10, expected 13",
     ):
         await discover(tmp_path, idle_timeout=1)
     assert database.read_bytes() == before

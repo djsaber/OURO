@@ -39,7 +39,8 @@ def _crash(home, boundary):
                 os._exit(37)
             return ToolOutcomeRecord(
                 *call.key,
-                {"content": "private document", "decision_summary": "Option B selected."},
+                {"content": "private document"},
+                notice="Option B selected.",
                 control={"owner_id": "test", "edits": [{"mode_id": "mode", "state": {"on": True}}]},
             )
 

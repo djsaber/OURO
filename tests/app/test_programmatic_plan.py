@@ -36,7 +36,7 @@ async def test_real_plan_confirmation(tmp_path, route, action):
             assert result.suspended, result
             [call] = query.get_active_tool_batch(sid, rid).latest
             assert call.status == "waiting_user"
-            assert call.interaction["request"]["plan"] == "PRIVATE PLAN BODY"
+            assert call.interaction["request"]["body"] == "PRIVATE PLAN BODY"
             assert call.wait_id
         async with engine.runs.open_attempt(sid) as attempt:
             run = query.get_run(sid, rid).transition("running")
@@ -44,7 +44,11 @@ async def test_real_plan_confirmation(tmp_path, route, action):
             attempt.attach(run)
             event = {"action": action, "option": "B", "feedback": "Change the scope"}
             result = await pipeline.execute_tool_batch(
-                attempt, (), None, answers={call.tool_call_id: event}, source="recovery"
+                attempt,
+                (),
+                None,
+                answers={call.tool_call_id: {"kind": "answer", "value": event}},
+                source="recovery",
             )
             assert not result.suspended
             assert attempt.run.checkpoint.tool_count == 1
