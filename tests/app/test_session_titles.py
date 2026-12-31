@@ -1,9 +1,11 @@
+import asyncio
+
 import pytest
 
 from ouro.adapters.sqlite import SQLiteStore
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.run import RunRecord
-from ouro.kernel.session import SessionListQuery, SessionMeta, SessionUiMeta
+from ouro.kernel.session import SessionFork, SessionListQuery, SessionMeta, SessionUiMeta
 from tests.app.support import Harness, Host, Runtime
 
 
@@ -139,3 +141,19 @@ async def test_busy_session_defers_generated_title(services, start_at_write):
     assert result.session.ui.title_source == "placeholder"
     assert result.session.state.active_run_id
     assert result.diagnostic == "session_title_update_deferred"
+
+
+async def test_generated_side_title_notifies_main_navigation(services):
+    store, sessions = services
+    root = sessions.create(SessionMeta(), SessionUiMeta()).meta.session_id
+    seed(store, root, (MessageRecord("user", "First"), MessageRecord("assistant", "Ready")))
+    side = sessions.fork(SessionFork(root, None, "side"))[0].meta.session_id
+
+    async def title(*args):
+        return "Follow-up"
+
+    with sessions.observe(root) as events:
+        await events.get()
+        result = await sessions.generate_title(side, title)
+        assert result.session.ui.title == "Follow-up"
+        assert (await asyncio.wait_for(events.get(), 2)).kind == "agents"

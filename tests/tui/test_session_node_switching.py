@@ -361,3 +361,47 @@ async def test_failed_mount_clears_loading_indicator(window_client, tmp_path, mo
         assert "Loading session" not in visible_label(app.query_one(ActivityIndicator))
         assert app.window.state.session.visible_id == root
         assert app.window.state.session.allows("submit")
+
+
+@pytest.mark.parametrize("failure", [False, True])
+async def test_inflight_refresh_survives_abandoned_switch(
+    window_client, tmp_path, monkeypatch, failure
+):
+    root, child = seed_child(tmp_path)
+    client = await window_client(tmp_path)
+    app = OuroTuiApp(home=tmp_path, client=client)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async with run_ready_app(app) as pilot:
+        await app.workspace.sessions.open_session(root)
+        load = app.client.load_observation_snapshot
+
+        async def blocked(snapshot):
+            if snapshot.session.session_id == root:
+                entered.set()
+                await release.wait()
+            return await load(snapshot)
+
+        monkeypatch.setattr(app.client, "load_observation_snapshot", blocked)
+        try:
+            await client.request("PATCH", f"/v1/sessions/{root}/meta", reasoning={})
+            await wait_for_events(entered, pilot=pilot, description="in-flight root refresh")
+            if failure:
+
+                async def fail(session_id):
+                    raise ValueError("target unavailable")
+
+                monkeypatch.setattr(app.client, "observe_session", fail)
+                with pytest.raises(ValueError, match="target unavailable"):
+                    await app.workspace.sessions.open_session(child)
+            else:
+                app.action_node(1)
+                app.action_node(-1)
+                await wait_for_worker_group(app, pilot, group="navigation")
+        finally:
+            release.set()
+        await client.request(
+            "PATCH", f"/v1/sessions/{root}/ui", title="Still live", title_source="user"
+        )
+        await wait_until(
+            lambda: app.state.session.title == "Still live", pilot, description="later SSE metadata"
+        )

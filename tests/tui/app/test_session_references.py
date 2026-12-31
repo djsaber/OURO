@@ -213,3 +213,24 @@ async def test_navigation_tracks_external_side_conversation_changes(tmp_path, wi
             pilot,
             description="archived side",
         )
+
+
+async def test_running_side_is_visible_from_idle_main(tmp_path, window_client):
+    wire = BlockingStreamProvider()
+    client = await window_client(tmp_path, configured=True, wire=wire)
+    root = (await client.request("POST", "/v1/sessions", title="Main"))["meta"]["session_id"]
+    side = await branch(client, root, "Review")
+    app = OuroTuiApp(client=client, resume_session_id=root)
+    async with run_ready_app(app) as pilot:
+        try:
+            await client.request("POST", f"/v1/sessions/{side}/inputs", payload={"text": "working"})
+            await wait_until(
+                lambda: any(
+                    s.session_id == side and s.catalog_status == "running"
+                    for s in app.state.session.side_sessions
+                ),
+                pilot,
+                description="side streaming",
+            )
+        finally:
+            wire.release.set()
