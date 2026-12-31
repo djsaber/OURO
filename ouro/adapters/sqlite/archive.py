@@ -13,8 +13,6 @@ from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from typing import Any, BinaryIO, Literal, cast
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
-from pydantic import TypeAdapter
-
 from ouro.kernel.content import media_data_uri
 from ouro.kernel.errors import ConflictError, InvalidBundleError
 from ouro.kernel.message import MessageMeta
@@ -47,9 +45,6 @@ _TABLES = (
 )
 _MAX_BYTES = 512 * 1024 * 1024
 _MAX_FILES = 10_000
-
-
-_CHECKPOINT = TypeAdapter(RunCheckpoint)
 
 
 def _entry(ref: dict[str, Any]) -> str:
@@ -215,8 +210,6 @@ def _manifest(
         ):
             raise InvalidBundleError("invalid compaction lineage")
         previous_compactions.add((c["session_id"], c["compaction_id"]))
-    for run in tables["runs"]:
-        _CHECKPOINT.validate_json(run["checkpoint_json"], strict=True, extra="forbid")
     _validate_tools(tables)
     if tables["usage_bindings"]:
         requests = {(r["session_id"], r["request_id"]) for r in tables["request_snapshots"]}
@@ -347,6 +340,9 @@ def _validate_row(
                 raise InvalidBundleError(f"invalid {table}.{name}")
             decoded[name] = payload
 
+    if table == "runs":
+        RunCheckpoint(**decoded["checkpoint_json"]).validate()
+        return
     if table == "messages" and "meta_json" in decoded:
         item = MessageMeta(**decoded["meta_json"]).references
     elif table == "queued_inputs" and row["status"] in ("pending", "held"):

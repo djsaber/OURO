@@ -166,6 +166,12 @@ def test_portable_tree_roundtrip_from_child_without_host_or_source_files(tmp_pat
     [
         "checkpoint_field",
         "checkpoint_type",
+        "checkpoint_phase",
+        "checkpoint_flag",
+        "checkpoint_activation",
+        "checkpoint_counter",
+        "checkpoint_id",
+        "checkpoint_submission",
         "notice_type",
         "notice_length",
         "unsafe_filename",
@@ -223,7 +229,16 @@ def test_rejected_archive_leaves_no_sessions_or_resources(tmp_path, damage):
     entry = f"resources/{sid}/{resource.resource_id}/{resource.name}"
     if damage.startswith("checkpoint"):
         records["runs"][0]["checkpoint_json"] = json.dumps(
-            {"unknown": 1} if damage == "checkpoint_field" else {"rounds": "oops"}
+            {
+                "checkpoint_field": {"unknown": 1},
+                "checkpoint_type": {"rounds": "oops"},
+                "checkpoint_phase": {"phase": "outside"},
+                "checkpoint_flag": {"automatic": 1},
+                "checkpoint_activation": {"mode_activations": [1]},
+                "checkpoint_counter": {"next_index": -1},
+                "checkpoint_id": {"provider_id": 7},
+                "checkpoint_submission": {"submission": []},
+            }[damage]
         )
     elif damage.startswith("notice"):
         records["tool_outcomes"][0]["notice"] = 99 if damage == "notice_type" else "x" * 513

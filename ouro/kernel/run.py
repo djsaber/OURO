@@ -1,7 +1,7 @@
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
-from typing import Literal, cast
+from typing import Literal, cast, get_args
 
 from .errors import ConflictError
 from .values import Json, JsonObject, new_id, now
@@ -102,6 +102,32 @@ class RunCheckpoint:
     program: JsonObject | None = None
     next_index: int = 0
     skipped: str | None = None
+
+    def validate(self) -> None:
+        """Check untrusted checkpoint data before admitting it into durable history."""
+        if self.phase is not None and self.phase not in get_args(RunPhase.__value__):
+            raise ValueError("invalid run phase")
+        for spec in fields(self):
+            value = getattr(self, spec.name)
+            if value is None and spec.default is None:
+                continue
+            if spec.type is int or spec.type == int | None:
+                valid = type(value) is int and value >= 0
+            elif spec.type is bool:
+                valid = type(value) is bool
+            elif spec.type == str | None:
+                valid = isinstance(value, str)
+            elif spec.type == JsonObject | None:
+                valid = isinstance(value, dict)
+            else:
+                continue
+            if not valid:
+                raise ValueError(f"invalid checkpoint field {spec.name}")
+        ids = self.mode_activations
+        if ids is not None and (
+            not isinstance(ids, list) or not all(isinstance(v, str) for v in ids)
+        ):
+            raise ValueError("invalid mode activations")
 
     @property
     def has_active_tools(self) -> bool:
