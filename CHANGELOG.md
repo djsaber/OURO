@@ -2,11 +2,12 @@
 
 Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
 
-## Unreleased
+## 0.5.4 — 2027-01-01
 
-- Review full tool arguments in a scrollable JSON panel, deny a single call with feedback, or allow a tool for this session. Open `/approval` to revoke grants.
-- Question menus now show only the supplied choices. Press `Tab` or click the input to type a custom reply, including a note alongside checked choices. Use `Esc` or `Tab` to return to the choices without changing your conversation draft.
-- The local engine now uses protocol 10. Close older windows before upgrading. Opening a version 14 home upgrades its database to version 15 automatically. Older builds cannot open the upgraded database. Session archives remain at version 9 and exclude session grants.
+- Tool approval prompts now display full, scrollable parameters so you can review what a tool will do before deciding. You can approve a single request, deny it with a brief reason to guide the next step, or allow that tool for the rest of the current conversation without changing your global approval settings.
+- Open `/approval` at any time to review and revoke tools allowed for the current conversation.
+- Question menus now show only the offered choices; press `Tab` or click the reply box to type a custom answer or add a note alongside checked options, and press `Esc` or `Tab` to return to the choices without affecting your conversation draft.
+- Long approval details and multi-step questions now support consistent scrolling while reading or typing, start each new question from the top, and let you move back and forth to revise earlier answers before submitting.
 
 ## 0.5.3 — 2027-01-01
 
