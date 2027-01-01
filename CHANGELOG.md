@@ -2,15 +2,13 @@
 
 Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
 
-## Unreleased
+## 0.5.3 — 2027-01-01
 
-- Press Escape in review feedback or an Other answer to return to the choices. Switching sessions during compaction or plugin session creation preserves the new selection.
-- Session input and settings changes now unarchive conversations immediately. Usage corrections and resets go through the running engine. Host protocol 9 removes the settings read and standalone history truncation endpoints.
-- Media and summaries follow the selected model’s capabilities. Interrupting a queued or suspended agent delivers the result immediately.
-- Plugin provider names cannot take over built-in or configured routes. Faulty tool refreshes are isolated. Conflicting exclusive mode requests return a tool error and preserve the active mode.
-
-- Start with a fresh engine home. The engine uses SQLite schema 14, session archive format 9 and host protocol 9. Tool approvals stay private to the host. Model input inspection includes rendered skills and semantic envelopes.
-- Plugin SDK v4 lets plugins define review titles, actions, options and feedback prompts. Plugins can publish result notices, bind usage to modes and control queued command inputs independently of runs. User MCP reconnects and agent profile changes preserve the active plugin inventory.
+- Side conversations now work as full conversations with live status and title updates in the navigation bar, and you can reference related conversations directly with `@session`. OURO can also list and read related conversations on demand within your delegation and approval boundaries.
+- Skills, attachments, session updates, and usage adjustments now stay consistent between the terminal and command line and refresh open windows right away. Sending a new message or updating settings on an archived conversation reopens it automatically.
+- Interaction panels keep your reading position steady when closing, and pressing `Esc` while typing review feedback or an "Other" answer returns cleanly to the choices. Switching conversations while browsing subagents, summarizing history, or starting commands preserves your selection, permissions, and live updates.
+- Context inspection reflects the skills and attachments actually sent to the model, and media inputs and conversation summaries adapt to the selected model's capabilities.
+- Review prompts now show custom titles, actions, options, and feedback prompts, and interrupting a waiting or queued subagent delivers its result right away. Reconnecting external tools or editing agent profiles no longer disrupts active plugins, and faulty tool refreshes or conflicting mode requests are handled without interrupting your conversation.
 
 ## 0.5.2 — 2026-12-29
 
