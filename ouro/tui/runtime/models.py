@@ -47,6 +47,7 @@ class PendingInteraction:
     delegation_id: str | None = None
     agent_name: str | None = None
     wait_id: str | None = None
+    arguments: dict[str, Any] = field(default_factory=dict)
 
     @property
     def is_subagent(self) -> bool:
@@ -227,6 +228,7 @@ class SessionView(SessionHeader):
     reasoning: ReasoningRequest = field(default_factory=ReasoningRequest)
     approval_mode: SessionApprovalMode = "ask"
     unattended: bool = False
+    allowed_tools: tuple[str, ...] = ()
     history_epoch: int = 0
     active_compaction_id: str | None = None
     active_modes: tuple[str, ...] = ()

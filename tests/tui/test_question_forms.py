@@ -192,16 +192,22 @@ async def test_multiple_answers_restore_checkmarks_and_combine_with_freeform_tex
         panel.show_request(form)
         await pilot.press("5", "1", "2", "1", "enter", "left")
         assert "Where?" in visible_label(panel)
-        await pilot.press("1", "up", "space")
+        assert "[x] There" in visible_label(panel)
+        await pilot.press("1")
+        panel.set_reply_focus(True)
         assert panel.awaiting_freeform
         panel.accept_freeform(" ")
         assert panel.awaiting_freeform and not app.answers
         panel.accept_freeform("  Anywhere  ")
-        await pilot.press("left", "enter")
-        assert panel.awaiting_freeform
-        panel.accept_freeform("Other")
+        await pilot.press("left")
+        assert "Anywhere" in visible_label(panel)
+        assert visible_label(panel).count("[x]") == 2
+        panel.set_reply_focus(True)
+        panel.accept_freeform("Elsewhere")
         await pilot.press("1")
-        assert app.answers == [{"answers": {"sites": ["Here", "There", "Other"], "why": ["Cost"]}}]
+        assert app.answers == [
+            {"answers": {"sites": ["Here", "There", "Elsewhere"], "why": ["Cost"]}}
+        ]
 
 
 async def test_question_panel_resumes_a_freeform_prompt_and_uses_current_choice_by_default():

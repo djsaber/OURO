@@ -76,6 +76,7 @@ def read_snapshot(
                     item["name"],
                     session_id=session.session_id,
                     request=interaction_request(item),
+                    arguments=item["arguments"],
                     batch_id=item["batch_id"],
                     attempt=item["attempt"],
                     wait_id=item.get("wait_id"),
@@ -465,6 +466,10 @@ class SessionProjection:
     def reasoning_text(self) -> str:
         return self._reasoning.getvalue()
 
+    @property
+    def allowed_tools(self) -> tuple[str, ...]:
+        return self._snapshot.session.allowed_tools
+
     def apply_metadata(self, session: SessionView) -> None:
         self._snapshot = replace(self._snapshot, session=session)
 
@@ -577,6 +582,7 @@ def project_agent_interaction(row: dict[str, Any]) -> PendingInteraction:
         tool_call_id=call["tool_call_id"],
         tool_name=call["tool_name"],
         request=interaction_request(call),
+        arguments=call["arguments"],
         batch_id=call["batch_id"],
         attempt=call["attempt"],
         wait_id=call.get("wait_id"),

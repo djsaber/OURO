@@ -259,6 +259,7 @@ async def test_child_approval_uses_the_active_attempt_without_fetching_the_tree(
             "delegation_id": "d",
             "call": {
                 "tool_call_id": "id/1",
+                "arguments": {"path": "file.txt"},
                 "tool_name": "Read",
                 "batch_id": "batch",
                 "attempt": 3,
@@ -268,6 +269,7 @@ async def test_child_approval_uses_the_active_attempt_without_fetching_the_tree(
         }
     ]
     (item,) = await host.sessions.agent_interactions()
+    assert item.arguments == {"path": "file.txt"}
     await host.sessions.resolve_approval(interaction=item, approved=True, reason="allowed")
     assert engine.request.await_args_list == [
         call("GET", "/v1/agents/root/interactions"),

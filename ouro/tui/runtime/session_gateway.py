@@ -234,9 +234,24 @@ class SessionGateway:
         return None if item.delegation_id else decode.read_run(row)
 
     async def resolve_approval(
-        self, *, interaction: m.PendingInteraction, approved: bool, reason: str = "User rejected"
+        self,
+        *,
+        interaction: m.PendingInteraction,
+        approved: bool,
+        reason: str | None = None,
+        for_session: bool = False,
     ) -> RunRecord | None:
-        return await self._resolve(interaction, {"approved": approved, "reason": reason})
+        answer: JsonObject = {"approved": approved}
+        if reason or not approved:
+            answer["reason"] = reason or "User rejected"
+        if for_session:
+            answer["for_session"] = True
+        return await self._resolve(interaction, answer)
+
+    async def revoke_tool_grant(self, identity: str) -> bool:
+        url = session(self.selection.require_session()) + "/approvals/revoke"
+        result = await self.engine.request("POST", url, identity=identity)
+        return result["revoked"] is True
 
     async def answer(self, *, interaction: m.PendingInteraction, answer: Json) -> RunRecord | None:
         response: JsonObject = dict(kind="answer", value=answer, resolved_by="user")

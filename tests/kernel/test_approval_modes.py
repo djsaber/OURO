@@ -16,7 +16,7 @@ from ouro.kernel.permissions import (
 )
 from ouro.kernel.ports.extensions import HookRegistration
 from ouro.kernel.program import ProgramError, ProgramProgress
-from ouro.kernel.session import ApprovalMode
+from ouro.kernel.session import ApprovalMode, SessionToolGrant
 from ouro.kernel.tool import (
     FileScope,
     ToolAuthority,
@@ -432,3 +432,21 @@ def test_delegated_authority_checks_four_level_requirement() -> None:
     assert authority.requirement(tool) == "review"
     other = ToolDefinition("Edit", "Edit", effect="state_changing", identity="ouro.host/tools/Edit")
     assert authority.requirement(other) == "deny"
+
+
+def test_session_consent_matches_registration_and_base_but_never_overrides_guards():
+    definition = ToolDefinition("Send", "Send", identity="notes:Send", source="user_plugin")
+    call = ToolCallRecord("batch", "call", 0, "Send", {})
+    auth = CallAuthorization.begin(call, definition, None, base_dir="/a")
+    assert isinstance(auth, CallAuthorization)
+    grant = SessionToolGrant(definition.binding, None, "/a")
+    assert auth.evaluate("ask", (grant,)) == "allow"
+    assert auth.evaluate("review", (grant,)) == "allow"
+    assert auth.evaluate("deny", (grant,)) == "deny"
+    other = SessionToolGrant({**definition.binding, "identity": "other:Send"}, None, "/a")
+    assert auth.evaluate("ask", (other,)) == "ask"
+    assert auth.evaluate("ask", (SessionToolGrant(definition.binding, None, "/b"),)) == "ask"
+    auth.apply_guard_hook({"permission": "ask"})
+    assert auth.evaluate("allow", (grant,)) == "ask"
+    assert auth.evaluate("ask", (grant,)) == "ask"
+    assert auth.apply_guard_hook({"permission": "deny"}).host["error_code"] == "hook_denied"

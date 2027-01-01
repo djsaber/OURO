@@ -20,7 +20,7 @@ from ouro.local.permissions import publish_private_json
 
 from .transport import send_request
 
-ENGINE_PROTOCOL = 9
+ENGINE_PROTOCOL = 10
 
 
 @dataclass(frozen=True, slots=True)

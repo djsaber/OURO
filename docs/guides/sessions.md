@@ -51,9 +51,21 @@ ouro reject <session_id> --reason "Revise the arguments" --home ./.ouro-dev
 ouro abort <session_id> --home ./.ouro-dev
 ```
 
-Answer questions in the terminal. A normal follow-up waits in the queue. To steer a running session at its next eligible model request, use `ouro run --home ./.ouro-dev --session <session_id> --queue-mode steer "Check the tests first"`.
+For questions with choices, use the arrow keys and `Enter` or press a choice number. For multiple selections, toggle choices with `Space` or their numbers. Press `Tab` or click the input to type your own reply. `Enter` submits it along with any checked choices. `Esc` or `Tab` discards the text and returns to the choices. Questions without choices open directly in the input. Your conversation draft stays separate.
 
-Open `/approval` or click the approval indicator. Choose `ask` (the default), `review` or `auto`. In `review`, the configured reviewer can approve eligible calls. The terminal label `auto` means `full_auto`. Enter applies the highlighted option immediately, even if you typed only a prefix.
+Scroll long questions with `Alt+↑` / `Alt+↓` or `Page Up` / `Page Down`, even while typing a reply. Use `←` and `→` to revisit answered questions and change your answers before submitting the last one. In a text-only question, these keys switch questions when the input is empty.
+
+A normal follow-up waits in the queue. To steer a running session at its next eligible model request, use `ouro run --home ./.ouro-dev --session <session_id> --queue-mode steer "Check the tests first"`.
+
+When a tool needs approval, inspect its full JSON arguments with `Alt+↑` / `Alt+↓` or `Page Up` / `Page Down`. Use the arrows and `Enter`, or press the number beside a choice.
+
+- **Allow** runs this call once.
+- **Allow for session** also allows future calls to this tool with different arguments, including when you configured `ask`. The grant survives reconnects and restarts. Tool and group denials and workflow guards still apply. Subagents offer only per-call decisions.
+- **Deny** rejects this call alone. To explain why, press `Tab` or click the input below the choices. Type a reason and press `Enter`. A blank reason does nothing. Press `Esc` or `Tab` to discard the reason and return to the choices. Your conversation draft stays intact.
+
+Open `/approval` or click the approval indicator. Select **Revoke** beside a registered tool to remove its session grant. These rows appear only while grants exist.
+
+To change the mode, open the same menu. Choose `ask` (the default), `review` or `auto`. In `review`, the configured reviewer can approve eligible calls. The terminal label `auto` means `full_auto`. Enter applies the highlighted option immediately, even if you typed only a prefix.
 
 To step away while keeping the same approval mode, press Tab in the approval menu or type `/approval away on`. The status line shows both settings, for example `review/away`. OURO declines new requests for human approval and tells the agent to handle new `AskUser` questions from context. Existing approvals and questions stay pending. Use `/approval away off` to answer future requests yourself.
 

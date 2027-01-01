@@ -144,7 +144,7 @@ class InputFlow:
         composer = self.win.surface.composer
 
         def display(content: InputContent) -> None:
-            composer.load_input(content, context_element=context)
+            composer.restore_session_draft(session_id, content, context)
             if command is not None:
                 composer.load_command(command, draft=content.text)
 
@@ -305,7 +305,8 @@ class InputFlow:
             self.win.surface.interaction_bar.focus()
             return
         if interaction is not None and interaction.kind == "question":
-            self.answer_question(message.content.text)
+            if self.win.state.interaction.reply == "feedback":
+                self.win.surface.review.accept_feedback(message.content.text)
             return
         context = message.context_element
         self.submit_run(
@@ -313,13 +314,6 @@ class InputFlow:
             message.mode,
             context=context if isinstance(context, MessageEditContext) else None,
         )
-
-    def answer_question(self, text: str) -> None:
-        reply = self.win.state.interaction.reply
-        if reply == "feedback":
-            self.win.surface.review.accept_feedback(text)
-        elif reply == "freeform":
-            self.win.surface.questions.accept_freeform(text)
 
     async def prompt_provider_setup(self) -> None:
         await self.add_provider()

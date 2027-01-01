@@ -382,6 +382,18 @@ class RunEngine:
                     )
                 ):
                     raise ConflictError("answer does not match the wait type")
+                if "for_session" in event and (
+                    pending.status != "waiting_approval"
+                    or type(event["for_session"]) is not bool
+                    or event["for_session"]
+                    and (
+                        event["approved"] is not True
+                        or "arguments" in event
+                        or session.meta.kind != "primary"
+                        or not pending.authority.binding
+                    )
+                ):
+                    raise ConflictError("invalid session tool approval")
             if run.status == "suspended":
                 if not answers:
                     return run

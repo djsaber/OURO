@@ -175,7 +175,12 @@ class CommandPopup(VerticalScroll):
             self._label_width = max((cell_len(item.display_label) for item in arguments), default=0)
             self._has_selection_marks = any(item.checked is not None for item in arguments)
             self.choices.selected = None
-            if not query.strip() or not any(item.is_suggestion for item in arguments):
+            # A bare verb such as "revoke" does not select its first target.
+            prefix = query.strip().casefold()
+            if not prefix or not any(
+                item.is_suggestion or item.value.casefold().startswith(prefix + " ")
+                for item in arguments
+            ):
                 preferred = selected_value if selected_value is not None else initial_value
                 self.choices.selected = next(
                     (index for index, item in enumerate(arguments) if item.value == preferred),

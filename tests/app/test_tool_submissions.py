@@ -557,3 +557,94 @@ async def test_closure_notes_stay_in_the_interrupted_model_turn(home):
         assert receipt.turn_id == skipped.turn_id == unknown.turn_id == response.turn_id
         assert "ToolBusinessEffectsNotApplied" in skipped.text
         assert "ToolHookOutcomeUnknown" in unknown.text
+
+
+@pytest.mark.parametrize("change", ["revoke", "unattended", "revoke_in_guard"])
+async def test_parallel_recheck_keeps_unanswered_wait(home, monkeypatch, change):
+    runtime = Runtime()
+    runtime.policy = "ask"
+    steps = [tool_call("T", "first"), tool_call("T", "second", 1), ProviderStreamEvent("done")]
+    with home(Script(steps, reply()), runtime) as h:
+        h.host.tools = {"T": ToolDefinition("T", "test", batch_behavior="parallel")}
+        sid = h.create()
+        await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
+        run = await h.engine.serve_one()
+        first, second = h.store.query.get_active_tool_batch(sid, run.run_id).latest
+
+        async def guard(session, payload):
+            if session.tool_grants:
+                if change == "revoke_in_guard":
+                    h.sessions.revoke_tool_grant(sid, "T")
+                elif change == "unattended":
+                    return {"permission": "ask"}
+            return None
+
+        h.host.hooks = [HookRegistration("before_tool_call", "test", guard)]
+        invoke = h.pipeline.tools._invoke
+
+        async def invoke_after_change(attempt, call, answer, **kwargs):
+            # Interleave the setting change after scheduling but before the live read.
+            if call.tool_call_id == "second" and answer is None:
+                if change == "revoke":
+                    assert h.sessions.revoke_tool_grant(sid, "T")
+                elif change == "unattended":
+                    h.sessions.update_meta(sid, {"unattended": True})
+            await invoke(attempt, call, answer, **kwargs)
+
+        monkeypatch.setattr(h.pipeline.tools, "_invoke", invoke_after_change)
+        paused = await h.engine.resume(
+            sid,
+            run.run_id,
+            expected_call=first,
+            answers={"first": {"approved": True, "for_session": True}},
+        )
+        assert paused.suspend_reason == "approval", paused.error
+        completed, waiting = h.store.query.get_active_tool_batch(sid, run.run_id).latest
+        assert completed.status == "completed" and waiting == second
+        assert [c.tool_call_id for c, _ in runtime.invocations] == ["first"]
+        assert h.sessions.get(sid).meta.unattended == (change == "unattended")
+        assert bool(h.sessions.get(sid).tool_grants) == (change == "unattended")
+        done = await h.engine.resume(
+            sid, run.run_id, expected_call=second, answers={"second": {"approved": True}}
+        )
+        assert done.status == "completed", done.error
+        assert [c.tool_call_id for c, _ in runtime.invocations] == ["first", "second"]
+
+
+async def test_session_grant_rechecks_only_matching_parallel_waits(home):
+    runtime = Runtime()
+    runtime.policy = "ask"
+    steps = [
+        tool_call("T", "first"),
+        tool_call("T", "second", 1),
+        tool_call("U", "other", 2),
+        ProviderStreamEvent("done"),
+    ]
+    with home(Script(steps, reply()), runtime) as h:
+        h.host.tools = {n: ToolDefinition(n, n, batch_behavior="parallel") for n in "TU"}
+        sid = h.create()
+        await h.sessions.enqueue(sid, QueuedInput({"text": "go"}))
+        run = await h.engine.serve_one()
+        first, second, other = h.store.query.get_active_tool_batch(sid, run.run_id).latest
+        await h.engine.resume(
+            sid,
+            run.run_id,
+            expected_call=first,
+            answers={"first": {"approved": True, "for_session": True}},
+        )
+        settled = h.store.query.get_active_tool_batch(sid, run.run_id).latest
+        assert [c.status for c in settled] == ["completed", "completed", "waiting_approval"]
+        assert settled[-1].wait_id == other.wait_id
+        assert [c.tool_call_id for c, _ in runtime.invocations] == ["first", "second"]
+        with pytest.raises(ConflictError):
+            await h.engine.resume(
+                sid, run.run_id, expected_call=second, answers={"second": {"approved": True}}
+            )
+        done = await h.engine.resume(
+            sid,
+            run.run_id,
+            expected_call=other,
+            answers={"other": {"approved": False, "reason": "stop U"}},
+        )
+        assert done.status == "completed"
+        assert receipts(h, sid)[-1].content[0]["result"]["error"] == "stop U"

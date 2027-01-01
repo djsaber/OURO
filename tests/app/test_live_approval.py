@@ -8,7 +8,9 @@ import pytest
 
 from ouro.bootstrap import build_engine
 from ouro.config.runtime import RuntimeSettingsResolver
+from ouro.kernel.errors import ConflictError
 from ouro.kernel.ports.provider import ProviderStreamEvent
+from ouro.kernel.session import QueuedInput, SessionFork
 from tests.app.support import Script
 from tests.app.test_approval_architecture import _install_plugin, _last_call, _receipts
 from tests.app.test_engine import call, reply
@@ -216,3 +218,90 @@ async def test_review_settles_against_current_requirement(
             error = _receipts(engine, sid)[0]["result"]["error"]
             assert ("I need to check." in error) == (change == "review")
             assert "Looks safe." not in error and "TOKEN_123" not in error
+
+
+async def test_session_allow_is_local_persistent_and_subordinate_to_deny(tmp_path):
+    home = tmp_path / "home"
+    identity = "ouro.host/tools/Write"
+    settings = RuntimeSettingsResolver(home)
+    settings.update_permissions(tool_policy=(identity, "ask"))
+
+    def write(name):
+        return [call("Write", {"path": name, "content": name}), ProviderStreamEvent("done")]
+
+    provider = Script(
+        write("one"),
+        reply("done"),
+        write("two"),
+        reply("done"),
+        write("blocked"),
+        reply("done"),
+        write("again"),
+        reply("done"),
+    )
+    providers = {"default": lambda _: provider}
+    async with build_engine(home, providers=providers) as engine:
+        sid = await session(engine, "start", workspace=str(tmp_path), approval_mode="review")
+        run = await engine.serve_one()
+        assert run.suspend_reason == "approval"
+        for bad in (
+            {"approved": False, "for_session": True},
+            {"approved": True, "for_session": "yes"},
+            {"approved": True, "for_session": True, "arguments": {}},
+        ):
+            with pytest.raises(ConflictError):
+                await _answer(engine, sid, run, bad)
+        done = await _answer(engine, sid, run, {"approved": True, "for_session": True})
+        assert done.status == "completed"
+        assert (tmp_path / "one").exists()
+
+    async with build_engine(home, providers=providers) as engine:
+        [grant] = engine.sessions.get(sid).tool_grants
+        assert grant.identity == identity
+        engine.sessions.update_meta(sid, {"approval_mode": "ask"})
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "next"}))
+        assert (await engine.serve_one()).status == "completed"
+        assert (tmp_path / "two").exists()
+        settings.update_permissions(tool_policy=(identity, "deny"))
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "deny"}))
+        blocked = await engine.serve_one()
+        assert _last_call(engine, sid, blocked).host["error_code"] == "permission_denied"
+        assert not (tmp_path / "blocked").exists()
+        with engine.sessions.query.export_session_bundle(sid) as bundle:
+            async with build_engine(tmp_path / "other") as other:
+                other.sessions.query.import_session_bundle(bundle)
+                assert not other.sessions.get(sid).tool_grants
+        for kind in ("branch", "side"):
+            derived, _ = engine.sessions.fork(SessionFork(sid, None, kind))
+            assert not derived.tool_grants
+        settings.update_permissions(tool_policy=(identity, "ask"))
+        engine.sessions.update_meta(sid, {"workspace": str(home)})
+        engine.sessions.update_meta(sid, {"workspace": str(tmp_path)})
+        assert not engine.sessions.get(sid).tool_grants
+        await engine.sessions.enqueue(sid, QueuedInput({"text": "ask again"}))
+        again = await engine.serve_one()
+        assert again.suspend_reason == "approval"
+        assert not (tmp_path / "again").exists()
+
+
+async def test_child_cannot_grant_session_permission_for_itself_or_parent(tmp_path):
+    provider = Script(
+        [
+            call("SpawnAgent", {"agent_id": "general", "execution_mode": "sync", "task": "Test."}),
+            ProviderStreamEvent("done"),
+        ],
+        [call("Write", {"path": "child", "content": "no"}), ProviderStreamEvent("done")],
+        reply("done"),
+        reply("done"),
+    )
+    async with build_engine(tmp_path / "home", providers={"default": lambda _: provider}) as engine:
+        parent = await session(engine, "Delegate", workspace=str(tmp_path))
+        assert (await engine.serve_one()).suspend_reason == "child_wait"
+        child = await engine.serve_one()
+        assert child.suspend_reason == "approval"
+        with pytest.raises(ConflictError):
+            await _answer(engine, child.session_id, child, {"approved": True, "for_session": True})
+        assert not engine.sessions.get(parent).tool_grants
+        assert not engine.sessions.get(child.session_id).tool_grants
+        await _answer(engine, child.session_id, child, {"approved": False})
+        assert not (tmp_path / "child").exists()

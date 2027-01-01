@@ -121,6 +121,14 @@ class Sessions:
                 channel.publish("agents", {})
         return updated.meta
 
+    def revoke_tool_grant(self, session_id: str, identity: str) -> bool:
+        if self.get(session_id).meta.kind != "primary":
+            raise ConflictError("subagent approval settings are fixed at creation")
+        revoked = self.ledger.revoke_tool_grant(session_id, identity)
+        if revoked:
+            self._metadata_changed(session_id)
+        return revoked
+
     def update_ui(self, session_id: str, patch: SessionUiMetaPatch) -> SessionUiMeta:
         updated = self.ledger.update_metadata(session_id, ui=patch)
         self._ui_changed(updated)

@@ -21,7 +21,7 @@ from ouro.kernel.ports.extensions import ApprovalReviewer
 from ouro.kernel.ports.storage import SessionLedgerPort, SessionQueryPort, ToolHistoryPort
 from ouro.kernel.ports.tools import ResolvedToolCall, ToolRuntimePort, ToolWait
 from ouro.kernel.redaction import redact_text
-from ouro.kernel.session import SessionSnapshot
+from ouro.kernel.session import SessionSnapshot, SessionToolGrant
 from ouro.kernel.tool import (
     ToolBatchView,
     ToolCallRecord,
@@ -92,9 +92,11 @@ class ToolBatchExecutor:
         attempt: RunAttempt,
         calls: tuple[ToolCallRecord, ...] = (),
         outcomes: tuple[ToolOutcomeRecord, ...] = (),
+        *,
+        tool_grant: SessionToolGrant | None = None,
     ) -> None:
         self.ledger.commit_tool_batch(
-            attempt.session_id, attempt.run, calls=calls, outcomes=outcomes
+            attempt.session_id, attempt.run, calls=calls, outcomes=outcomes, tool_grant=tool_grant
         )
         batch = self.query.get_active_tool_batch(
             attempt.session_id, attempt.run.run_id, include_outcomes=False
@@ -183,29 +185,49 @@ class ToolBatchExecutor:
         review_cache = ReviewBatchCache(
             attempt.session_id, batch_calls, attempt.snapshot, self.query
         )
-        async with asyncio.TaskGroup() as group:
-            for index, call in pending:
-                definition = attempt.snapshot.tools.get(call.tool_name)
-                if permitted and definition and definition.batch_behavior not in permitted:
-                    self.persist(
-                        attempt,
-                        (
-                            call.failure(
-                                "scheduling_changed", "Scheduling changed. Submit a new request."
+        while pending:
+            async with asyncio.TaskGroup() as group:
+                for index, call in pending:
+                    definition = attempt.snapshot.tools.get(call.tool_name)
+                    if permitted and definition and definition.batch_behavior not in permitted:
+                        self.persist(
+                            attempt,
+                            (
+                                call.failure(
+                                    "scheduling_changed",
+                                    "Scheduling changed. Submit a new request.",
+                                ),
                             ),
-                        ),
+                        )
+                        continue
+                    group.create_task(
+                        self._invoke(
+                            attempt,
+                            call,
+                            (answers or {}).get(call.tool_call_id),
+                            batch_calls=batch_calls,
+                            batch_index=index,
+                            review_cache=review_cache,
+                        )
                     )
-                    continue
-                group.create_task(
-                    self._invoke(
-                        attempt,
-                        call,
-                        (answers or {}).get(call.tool_call_id),
-                        batch_calls=batch_calls,
-                        batch_index=index,
-                        review_cache=review_cache,
-                    )
-                )
+            # A parallel batch may already have parked siblings for the same tool.
+            # Recheck their original targets without manufacturing user answers.
+            requested = [
+                c.authority.binding
+                for _, c in pending
+                if answers and answers.get(c.tool_call_id, {}).get("for_session") is True
+            ]
+            if not requested:
+                break
+            grants = self.query.get_session(attempt.session_id).tool_grants
+            pending = [
+                (i, c)
+                for i, c in enumerate(batch_calls)
+                if c.tool_call_id not in (answers or {})
+                and c.authority.binding in requested
+                and CallAuthorization.can_release(c, grants)
+            ]
+            answers = None
         attempt.check_cancelled()
         batch = self.query.get_active_tool_batch(attempt.session_id, attempt.run.run_id)
         if batch is None or batch.calls[0].batch_id != batch_id:
@@ -353,9 +375,12 @@ class ToolBatchExecutor:
             return
 
         session = self.query.get_session(attempt.session_id)
-        auth = CallAuthorization.begin(call, definition, answer, workspace=session.meta.workspace)
+        auth = CallAuthorization.begin(
+            call, definition, answer, workspace=session.meta.workspace, grants=session.tool_grants
+        )
         if isinstance(auth, ToolCallRecord):
-            self.persist(attempt, (auth,))
+            if auth.status != "waiting_approval":
+                self.persist(attempt, (auth,))
             return
 
         runtime = attempt.snapshot.tool_runtime(call.tool_name) or self.runtime
@@ -424,10 +449,14 @@ class ToolBatchExecutor:
                     return
                 session, resolved = state
 
-            outcome = auth.evaluate(resolved.requirement)
+            outcome = auth.evaluate(resolved.requirement, session.tool_grants)
             if outcome == "deny":
                 self.persist(attempt, (auth.deny(),))
                 return
+            if call.status == "waiting_approval" and answer is None:
+                # A recheck can release the original wait, never answer or replace it.
+                if outcome != "allow" or not auth.can_release(call, session.tool_grants):
+                    return
             if outcome == "review":
                 if review is None:
                     review = await self._review(
@@ -466,7 +495,7 @@ class ToolBatchExecutor:
         try:
             authorized = auth.authorize()
             running = authorized.call.start()
-            self.persist(attempt, (running,))
+            self.persist(attempt, (running,), tool_grant=auth.requested_grant)
             result = await self._enter(
                 attempt,
                 resolved,
@@ -510,6 +539,7 @@ class ToolBatchExecutor:
             attempt,
             call,
             ToolOutcomeRecord(*call.key, {"content": text, "structured": {"answer": value}}),
+            tool_grant=auth.requested_grant,
         )
 
     async def _settle_wait(
@@ -579,13 +609,20 @@ class ToolBatchExecutor:
         attempt: RunAttempt,
         running: ToolCallRecord,
         result: ToolOutcomeRecord | ToolCallRecord,
+        *,
+        tool_grant: SessionToolGrant | None = None,
     ) -> None:
         try:
             if isinstance(result, ToolOutcomeRecord):
                 if result.session_observation is not None:
                     running = running.with_host(session_observation=result.session_observation)
                     result = replace(result, session_observation=None)
-                self.persist(attempt, (replace(running, status="completed"),), (result,))
+                self.persist(
+                    attempt,
+                    (replace(running, status="completed"),),
+                    (result,),
+                    tool_grant=tool_grant,
+                )
             else:
                 self.persist(attempt, (result,))
         except ToolResultContractError as exc:

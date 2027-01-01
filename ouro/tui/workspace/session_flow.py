@@ -245,7 +245,15 @@ class SessionFlow:
                             session.projection
                             and session.projection.history_epoch == batch.history_epoch
                         ):
+                            grants_changed = (
+                                session.projection.allowed_tools != metadata.allowed_tools
+                            )
                             session.projection.apply_metadata(metadata)
+                            command = self.win.choices.argument_command
+                            if grants_changed and command and command.presence_toggle:
+                                context = self.win.surface.composer.command_context()
+                                if context:
+                                    self.history.refresh_options(context[0])
                             if session.allows("submit"):
                                 session.title = metadata.title
                                 self.win.set_title(metadata.title)
@@ -411,6 +419,8 @@ class SessionFlow:
         sides = session_state.side_sessions
         read_only = agent is not None
         composer = self.win.surface.composer
+        if visible_session_id != session.session_id:
+            composer.set_temporary_reply(False, leaving_session=visible_session_id)
         side_switch = bool(sides) and (
             visible_session_id == tree_root
             or any(s.session_id == visible_session_id for s in sides)

@@ -19,6 +19,7 @@ from ouro.kernel.session import (
     QueuedInput,
     SessionListQuery,
     SessionMeta,
+    SessionToolGrant,
     SessionUiMeta,
 )
 from ouro.kernel.task import AgentTaskTarget, TaskRecord
@@ -399,14 +400,20 @@ def test_multi_tree_import_selection_skip_and_atomic_replacement(tmp_path):
             run = target.ledger.start_run(
                 b.session_id, RunRecord(b.session_id, 0), messages=(), consumed_input_ids=()
             )
+            grant = SessionToolGrant({"identity": "ouro.host/tools/Write"}, None, str(tmp_path))
+            target.ledger.commit_tool_batch(
+                b.session_id, run, calls=(), outcomes=(), tool_grant=grant
+            )
             bundle.seek(0)
             with pytest.raises(ConflictError):
                 target.import_sessions(bundle, (), replace=True)
+            assert target.query.get_session(b.session_id).tool_grants == (grant,)
             assert target.query.get_session(a.session_id).ui.title == "local"
             target.ledger.finish_run(b.session_id, run.transition("completed"), messages=())
             bundle.seek(0)
             assert target.import_sessions(bundle, (), replace=True).counts == (2, 0, 2)
             assert target.query.get_session(a.session_id).ui.title == "first"
+            assert not target.query.get_session(b.session_id).tool_grants
 
 
 def test_archive_cannot_claim_an_active_draft(tmp_path):

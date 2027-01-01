@@ -26,6 +26,7 @@ from ..session import (
     SessionMetaPatch,
     SessionModeState,
     SessionSnapshot,
+    SessionToolGrant,
     SessionTreeMember,
     SessionTreeQuery,
     SessionUiMeta,
@@ -93,6 +94,7 @@ class SessionLedgerPort(Protocol):
         ui: SessionUiMetaPatch | None = None,
         generated_for_epoch: int | None = None,
     ) -> SessionSnapshot: ...
+    def revoke_tool_grant(self, session_id: str, identity: str) -> bool: ...
     def trash_tree(
         self, session_id: str, confirmed: tuple[str, ...], *, from_catalog: bool = False
     ) -> TrashedTree: ...
@@ -134,6 +136,7 @@ class SessionLedgerPort(Protocol):
         calls: tuple[ToolCallRecord, ...],
         outcomes: tuple[ToolOutcomeRecord, ...],
         complete_batch_id: str | None = None,
+        tool_grant: SessionToolGrant | None = None,
         messages: tuple[MessageRecord, ...] = (),
         mode_updates: tuple[ModeMutation, ...] = (),
     ) -> None: ...

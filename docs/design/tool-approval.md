@@ -56,7 +56,17 @@ Most tools require no policy setting and simply follow the active approval mode.
 
 1. **`deny` at any applicable level always wins.** If the tool itself or its owning group (plugin or MCP server) is set to `deny`, the call is blocked across all modes—including `full_auto`, unattended execution, and `control` tools.
 2. **Soft overrides (`allow`, `ask`) resolve from specific to general:** tool override takes precedence over owning group override, which takes precedence over the session approval mode.
-3. **Mode boundaries stay predictable:** `allow` skips review and prompts across `ask` and `review` modes globally (without imposing workspace or path restrictions, while still obeying active workflow hooks and delegation ceilings). `ask` forces human confirmation in `ask` and `review` modes—including on `read_only` and `control` tools—and is bypassed only when the user explicitly selects `full_auto`.
+3. **Mode boundaries stay predictable:** `allow` skips review and prompts across `ask` and `review` modes globally (without imposing workspace or path restrictions, while still obeying active workflow hooks and delegation ceilings). `ask` requests human confirmation in `ask` and `review` modes, including on `read_only` and `control` tools. `full_auto` skips this request.
+
+## Let the user choose the scope of consent
+
+Every approval presents the tool and its final arguments through the same read-only JSON view. The user can approve this call, deny it with optional feedback, or allow the registered tool for the rest of the session. A denial gives the agent a reason to adjust its next step and leaves sibling calls independent.
+
+A session grant satisfies a request for confirmation, including an explicit `ask`, and skips reviewer evaluation for that tool. It leaves global policy untouched. The engine still checks denials, workflow constraints and execution targets on every call. A guard can require a fresh decision even in a session with a grant.
+
+The engine owns these grants across windows and restarts. Each grant belongs to a single primary session, tool binding and workspace. Users can inspect and revoke it in `/approval`. Forks, side conversations, imported sessions and subagents start without these grants. Subagent approvals are always per call.
+
+A session grant can release matching calls already waiting in the same batch. If the grant is revoked before execution or a guard still requires confirmation, the original wait and its ID remain valid. Switching to unattended operation does not decline these existing waits.
 
 ## Separate approval policy from unattended execution
 
@@ -104,4 +114,4 @@ All three approval modes—across native calls, programmatic tool calling steps 
 - **No OS sandbox by default:** Approval governs which calls OURO authorizes, not what an authorized subprocess can access on the host. When a user selects `full_auto` or approves an arbitrary shell command, host filesystem and network permissions still apply. Even workspace-scoped path checks cannot prevent host-level symlink races or a workspace that itself contains OURO's home directory.
 - **Read-only fast path does not inspect paths:** `read_only` tools bypass the approval reviewer to keep investigation responsive. Reading sensitive local files while processing untrusted external content therefore remains a confidentiality risk unless the user applies an explicit `ask` or `deny` policy override to sensitive read tools or uses an external sandbox.
 - **Deterministic rule review trades convenience for predictability:** Without a semantic reviewer enabled, only workspace-bounded exclusive creation and append proceed automatically; editing or overwriting existing files, general-purpose open-world tools (such as shell execution), and dynamic tools without complete file scope escalate to `ask`. `additive=True` proves only that a tool creates or appends bytes by contract—appending to an existing configuration file or script can still break structured syntax (such as JSON) or alter subsequent behavior, so `review` mode is a deliberate risk-reduction boundary rather than a proof of harmlessness.
-- **Semantic reviewers are probabilistic:** A future model-based reviewer trades latency and token cost for broad coverage across dynamic plugins and MCP servers, and can still misclassify edge cases; `deny` blocks calls in all modes and `ask` requires confirmation in `ask` and `review`.
+- **Semantic reviewers are probabilistic:** A future model-based reviewer trades latency and token cost for broad coverage across dynamic plugins and MCP servers, and can still misclassify edge cases; `deny` blocks calls in all modes and a reviewer cannot satisfy an explicit `ask`.

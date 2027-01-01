@@ -466,6 +466,7 @@ async def _wait_for_tool_approval(
                 )
             )
             and panel._interaction == pending
+            and panel.ready
             and panel.display
             and not panel.disabled
             and panel.has_focus

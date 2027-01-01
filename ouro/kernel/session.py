@@ -247,12 +247,26 @@ class SessionFork:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionToolGrant:
+    """Local consent for one registered tool in its reviewed workspace."""
+
+    binding: JsonObject
+    workspace: str | None
+    base_dir: str
+
+    @property
+    def identity(self) -> str:
+        return str(self.binding["identity"])
+
+
+@dataclass(frozen=True, slots=True)
 class SessionSnapshot:
     meta: SessionMeta
     ui: SessionUiMeta
     state: SessionState
     modes: SessionModeState
     lineage: SessionLineage | None = None
+    tool_grants: tuple[SessionToolGrant, ...] = ()
 
     @property
     def side_owner(self) -> str | None:

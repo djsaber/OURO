@@ -22,7 +22,9 @@ async def test_queued_input_previews_show_delivery_mode_and_fit_one_row_each(
     window_client,
     tmp_path: Path,
 ) -> None:
-    app = OuroTuiApp(client=await window_client(tmp_path))
+    client = await window_client(tmp_path, configured=True)
+    sid = (await client.request("POST", "/v1/sessions", title="Queue"))["meta"]["session_id"]
+    app = OuroTuiApp(client=client, resume_session_id=sid)
     long_prompt = "first line\nsecond line " + ("queued detail " * 12) + "hidden suffix"
     inputs = (
         QueuedInput(
@@ -45,6 +47,9 @@ async def test_queued_input_previews_show_delivery_mode_and_fit_one_row_each(
         app.window.set_queue(inputs, waiting=True)
         await pilot.pause()
 
+        composer = app.window.surface.composer
+        assert composer.region.bottom == panel.region.y
+        assert panel.region.x == composer.region.x and panel.region.right == composer.region.right
         content_widget = panel.query_one("#queued-input-content", Static)
         assert content_widget.content_size.height == len(inputs)
         first, second = (content_widget.render_line(i).text for i in range(len(inputs)))

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from rich.style import Style as RichStyle
@@ -13,7 +14,7 @@ from textual.message import Message
 from textual.strip import Strip
 from textual.style import Style
 from textual.widgets import TextArea
-from textual.widgets.text_area import TextAreaTheme
+from textual.widgets.text_area import EditHistory, Selection, TextAreaTheme
 
 from ouro.kernel.session import INPUT_REFERENCE_LIMIT, SessionInputMode
 from ouro.serialization.input import InputContent, InputFile, InputSkillReference
@@ -21,7 +22,18 @@ from ouro.tui.terminal.driver import ClipboardReadError, read_system_clipboard
 from ouro.tui.terminal.presentation import ContextElement
 from ouro.tui.terminal.theme import DEFAULT_TUI_THEME, theme_for
 from ouro.tui.workspace.composer.attachment_paths import PASTED_TEXT_ATTACHMENT_THRESHOLD
+from ouro.tui.workspace.composer.drafts import MAX_SESSION_DRAFTS
 from ouro.tui.workspace.composer.element_editor import ElementTextArea
+
+
+@dataclass
+class _ConversationDraft:
+    content: InputContent
+    context: ContextElement | None
+    selection: Selection
+    history: EditHistory
+    command_draft: str | None
+
 
 COMPOSER_TEXT_MIN_HEIGHT = 1
 COMPOSER_TEXT_MAX_HEIGHT = 3
@@ -38,7 +50,7 @@ class Composer(ElementTextArea):
         ("Enter queues a follow-up", "Ctrl+G guides the active run…")
     )
     QUESTION_PLACEHOLDER = "Choose an option above…"
-    FREEFORM_PLACEHOLDER = "Type another answer…"
+    FREEFORM_PLACEHOLDER = "Type your reply · Enter submit"
     REVIEW_FEEDBACK_PLACEHOLDER = "Enter feedback…"
     BINDINGS = [
         Binding("enter", "submit", "Send", show=False, priority=True),
@@ -110,6 +122,8 @@ class Composer(ElementTextArea):
             )
         )
         self.theme = "ouro-composer"
+        self._saved_draft: _ConversationDraft | None = None
+        self._suspended_drafts: dict[str, _ConversationDraft] = {}
         self._history: list[InputContent] = []
         self._history_index = 0
         self._clipboard_reader = clipboard_reader
@@ -132,6 +146,49 @@ class Composer(ElementTextArea):
         self.submission_pending = False
         self._history_session_id: str | None = None
 
+    @property
+    def in_temporary_reply(self) -> bool:
+        return self._saved_draft is not None
+
+    def set_temporary_reply(self, active: bool, *, leaving_session: str | None = None) -> None:
+        """Use a fresh edit buffer for each wait, keeping the conversation and undo stack."""
+        if active:
+            if self._saved_draft is None:
+                self._saved_draft = _ConversationDraft(
+                    self.input_content,
+                    self.context_element,
+                    self.selection,
+                    self.history,
+                    self._command_draft,
+                )
+                self.history = replace(self.history)
+            self.suggestion = ""
+            self.load_text("")
+        elif self._saved_draft is not None:
+            draft = self._saved_draft
+            self._saved_draft = None
+            self.load_input(draft.content, context_element=draft.context)
+            self.selection = draft.selection
+            self._command_draft = draft.command_draft
+            if leaving_session is None:
+                self.history = draft.history
+            elif not draft.content.is_empty:
+                # Loading another session clears the live editor's undo stack.
+                self._suspended_drafts[leaving_session] = draft
+                if len(self._suspended_drafts) > MAX_SESSION_DRAFTS:
+                    self._suspended_drafts.pop(next(iter(self._suspended_drafts)))
+        self.set_class(active, "temporary-reply")
+
+    def restore_session_draft(
+        self, session_id: str | None, content: InputContent, context: ContextElement | None
+    ) -> None:
+        self.load_input(content, context_element=context)
+        draft = self._suspended_drafts.pop(session_id, None) if session_id else None
+        if draft and draft.content == content and draft.context == context:
+            self.selection = draft.selection
+            self.history = draft.history
+            self._command_draft = draft.command_draft
+
     def bind_history(self, session_id: str | None) -> None:
         if session_id != self._history_session_id:
             self._history.clear()
@@ -148,6 +205,8 @@ class Composer(ElementTextArea):
         panels re-bound in the layout pass that grows the composer.
         """
 
+        if self.in_temporary_reply:
+            return COMPOSER_MIN_HEIGHT
         text_height = min(
             COMPOSER_TEXT_MAX_HEIGHT,
             max(COMPOSER_TEXT_MIN_HEIGHT, self.wrapped_document.height),
@@ -251,6 +310,8 @@ class Composer(ElementTextArea):
     def command_context(self) -> tuple[str, str] | None:
         """Return command text separately from any pre-existing draft."""
 
+        if self.in_temporary_reply:
+            return None
         draft = self._command_draft
         if draft is not None:
             command_text = self._prefix_before_draft(draft)
@@ -302,6 +363,8 @@ class Composer(ElementTextArea):
 
     @property
     def draft_content(self) -> InputContent:
+        if self._saved_draft is not None:
+            return self._saved_draft.content
         if self._attachment_draft is not None:
             return self._attachment_draft
         context = self.command_context()
@@ -445,6 +508,9 @@ class Composer(ElementTextArea):
         self.move_cursor(result.end_location)
 
     async def _on_key(self, event: events.Key) -> None:
+        if self.in_temporary_reply:
+            await super()._on_key(event)
+            return
         if self.import_pending:
             event.stop()
             event.prevent_default()
@@ -510,6 +576,8 @@ class Composer(ElementTextArea):
         self._submit("steer")
 
     def _submit(self, mode: SessionInputMode) -> None:
+        if self.in_temporary_reply:
+            return
         content = self.input_content
         if content.is_empty or self.import_pending:
             return
@@ -580,6 +648,8 @@ class Composer(ElementTextArea):
             self.clear()
 
     def _can_browse_history(self) -> bool:
+        if self.in_temporary_reply:
+            return False
         return not self.text or (
             self._history_index < len(self._history)
             and self.input_content == self._history[self._history_index]

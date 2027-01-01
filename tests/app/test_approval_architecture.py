@@ -195,11 +195,29 @@ def register(ctx):
         assert (await engine.serve_one()).status == "completed"
         assert len(server.calls) == 2
 
-        RuntimeSettingsResolver(home).update_permissions(plugin_policy=("bundled", "deny"))
+        settings = RuntimeSettingsResolver(home)
+        settings.update_permissions(tool_policy=(canonical_id, "ask"))
+        provider2.rounds.extend([[call(tool_name, {}), ProviderStreamEvent("done")], reply("done")])
+        await engine.sessions.enqueue(sid2, QueuedInput({"text": "Approve for session."}))
+        waiting = await engine.serve_one()
+        [pending] = engine.sessions.query.get_active_tool_batch(sid2, waiting.run_id).latest
+        await engine.answer_call(
+            sid2,
+            waiting.run_id,
+            pending.batch_id,
+            pending.tool_call_id,
+            pending.attempt,
+            {"approved": True, "for_session": True},
+            wait_id=pending.wait_id,
+        )
+        assert [g.identity for g in engine.sessions.get(sid2).tool_grants] == [canonical_id]
+        assert len(server.calls) == 3
+        settings.update_permissions(tool_policy=(canonical_id, "allow"))
+        settings.update_permissions(plugin_policy=("bundled", "deny"))
         await engine.sessions.enqueue(sid2, QueuedInput({"text": "Denied now."}))
         run_denied = await engine.serve_one()
         assert run_denied.status == "completed"
-        assert len(server.calls) == 2
+        assert len(server.calls) == 3
         assert _last_call(engine, sid2, run_denied).host["error_code"] == "permission_denied"
 
 
@@ -264,9 +282,10 @@ def register(ctx):
             pending.batch_id,
             pending.tool_call_id,
             pending.attempt,
-            {"approved": True},
+            {"approved": True, "for_session": True},
             wait_id=pending.wait_id,
         )
+        assert not engine.sessions.get(sid).tool_grants
         if unattended:
             assert resumed.status == "completed"
             assert (

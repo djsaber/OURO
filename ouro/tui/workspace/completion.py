@@ -92,6 +92,8 @@ class CommandCompletion:
         if message.text_area is not self.win.surface.composer:
             return
         composer = message.text_area
+        if composer.in_temporary_reply:
+            return
         value = composer.text
         command_context = composer.observe_command_change()
         if self.win.state.session.allows("submit"):
@@ -292,9 +294,6 @@ class CommandCompletion:
         if reply == "feedback":
             self.win.surface.review.action_back()
             return
-        if reply == "freeform":
-            self.win.surface.questions.action_back()
-            return
         if composer.command_context() is None and composer.context_element is None:
             return
         if composer.attachment_menu_open:
@@ -373,6 +372,8 @@ class CommandCompletion:
         return bool(separator) and command is not None and command.refresh_models
 
     def approval_arguments(self) -> tuple[TuiCommandArgument, ...]:
+        projection = self.win.state.session.projection
+        allowed = projection.allowed_tools if projection else ()
         mode = self.win.state.session.approval_mode
         return tuple(
             TuiCommandArgument(
@@ -381,6 +382,14 @@ class CommandCompletion:
                 trailing="current" if value == mode else "",
             )
             for value, description in APPROVAL_DESCRIPTIONS.items()
+        ) + tuple(
+            TuiCommandArgument(
+                f"revoke {identity}",
+                "Allowed for this session",
+                label=f"Revoke {identity}",
+                alias="revoke " + identity.rsplit("/", 1)[-1].rsplit(":", 1)[-1],
+            )
+            for identity in allowed
         )
 
     def workspace_arguments(self) -> tuple[TuiCommandArgument, ...]:

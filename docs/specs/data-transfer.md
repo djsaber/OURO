@@ -21,7 +21,7 @@ The terminal's `/export` command exports the open session. The Data menu handles
 
 Session archives use `manifest.json` with `kind` set to `sessions` and `version` set to 9. `index.json` summarizes archive entries for selection previews. Each file has one entry at `resources/<session_id>/<resource_id>/<filename>`, using the filename in its resource row. Imports require this layout. Skill files use `skills/<package>/`.
 
-An archive can contain private tool observations and pending program bindings. Imported approvals are historical records. The importer keeps the session’s `approval_mode` and `unattended` settings. It strips `granted` and `approval` from ready and waiting calls so the destination host can apply its own policy and reviewer.
+An archive can contain private tool observations and pending program bindings. Imported approvals are historical records. Session tool grants stay in the source home. Replacing a session clears its local grants. The importer keeps the session’s `approval_mode` and `unattended` settings. It strips `granted` and `approval` from ready and waiting calls so the destination host can apply its own policy and reviewer.
 
 Import runs no program and does not project historical tool results. Explicit continuation checks the runtime, matches the original requests and reuses the recorded outcomes while rebuilding the program. Only the parent receipt enters model history.
 

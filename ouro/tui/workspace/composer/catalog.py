@@ -88,6 +88,7 @@ class TuiCommandArgument:
     trailing_badge: str = ""
     checked: bool | None = None
     is_suggestion: bool = False
+    alias: str = ""
 
     @property
     def display_label(self) -> str:
@@ -111,7 +112,7 @@ class TuiCommandArgument:
         needle = query.casefold().strip()
         return any(
             candidate.casefold().startswith(needle)
-            for candidate in (self.value, self.display_label)
+            for candidate in (self.value, self.display_label, self.alias)
             if candidate
         )
 
@@ -125,8 +126,11 @@ def matching_arguments(
         return tuple(
             option
             for option in command.argument_options
-            if option.value.casefold() == query.casefold()
-            and (not remainder.strip() or option.argument_hint or option.is_suggestion)
+            if (" " in option.value and option.matches(argument))
+            or (
+                option.value.casefold() == query.casefold()
+                and (not remainder.strip() or option.argument_hint or option.is_suggestion)
+            )
         )
     return tuple(option for option in command.argument_options if option.matches(query))
 
@@ -139,19 +143,14 @@ def argument_suggestion(
     normalized = argument.lstrip()
     if not normalized:
         return command.input_hint or ""
-    query, separator, remainder = normalized.partition(" ")
-    if (
-        selected is not None
-        and not separator
-        and selected.value.casefold().startswith(query.casefold())
-    ):
-        completion = selected.value[len(query) :]
-        suffix = f" {selected.input_hint}" if selected.input_hint else ""
-        return completion + suffix
-    if selected is not None and separator and selected.value.casefold() == query.casefold():
-        if selected.argument_hint and not remainder:
-            return selected.input_hint
+    if selected is None:
         return ""
+    for value in (selected.value, selected.alias):
+        if value.casefold().startswith(normalized.casefold()):
+            suffix = f" {selected.input_hint}" if selected.input_hint else ""
+            return value[len(normalized) :] + suffix
+    if normalized.casefold() == selected.value.casefold() + " ":
+        return selected.input_hint
     return ""
 
 

@@ -270,6 +270,23 @@ class ModelControls:
         if not parts:
             return False
         head, rest = parts[0], parts[1:]
+        if head == "revoke":
+            if not rest or not self.session.session_id:
+                self.nav.notify_error(
+                    "Use /approval revoke <identity> in an open session.", severity="warning"
+                )
+                return False
+            identity = argument.strip().split(maxsplit=1)[1]
+            try:
+                revoked = await self.nav.client.sessions.revoke_tool_grant(identity)
+            except Exception as exc:
+                self.nav.notify_error(exc, title="Could not revoke tool approval")
+                return False
+            if not revoked:
+                self.nav.notify_error(f"No session approval for {identity}.", severity="warning")
+                return False
+            self.nav.notify(f"Revoked session approval for {identity}", markup=False)
+            return True
         if not rest and "/" in head:
             mode_part, suffix = head.split("/", 1)
             mode_value = "full_auto" if mode_part == "auto" else mode_part

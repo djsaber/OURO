@@ -10,7 +10,7 @@ from ouro.tui.terminal.theme import theme_for
 INTERACTION_PANEL_MIN_HEIGHT = 6
 
 
-INTERACTION_PANEL_MAX_HEIGHT = 10
+INTERACTION_PANEL_MAX_HEIGHT = 20
 
 
 class ApprovalPanel(Vertical):

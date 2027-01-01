@@ -13,6 +13,7 @@ from .permissions import (
     restrict_requirement,
     sanitize_review_reason,
 )
+from .session import SessionToolGrant
 from .tool import (
     FileScope,
     ToolCallRecord,
@@ -78,6 +79,22 @@ class CallAuthorization:
     approval_exempt: bool = False
     reviewer_id: str | None = None
     reviewer_reason: str = ""
+    requested_grant: SessionToolGrant | None = None
+
+    @staticmethod
+    def can_release(call: ToolCallRecord, grants: tuple[SessionToolGrant, ...]) -> bool:
+        return (
+            call.status == "waiting_approval"
+            and call.host.get("session_eligible") is True
+            and "approval_workspace" in call.host
+            and "approval_file_scope" in call.host
+            and any(
+                grant.binding == call.authority.binding
+                and grant.workspace == call.host.get("approval_workspace")
+                and grant.base_dir == call.host.get("approval_base_dir")
+                for grant in grants
+            )
+        )
 
     @classmethod
     def begin(
@@ -88,6 +105,7 @@ class CallAuthorization:
         *,
         workspace: str | None = None,
         base_dir: str | None = None,
+        grants: tuple[SessionToolGrant, ...] = (),
     ) -> Self | ToolCallRecord:
         effective_base_dir = resolve_base_directory(workspace) if base_dir is None else base_dir
         authority = call.authority
@@ -137,10 +155,16 @@ class CallAuthorization:
 
         if binding is None:
             call = replace(call, authority=replace(authority, binding=definition.binding))
-        if call.status == "waiting_approval":
-            if answer is None or answer.get("approved") is not True:
+        requested_grant = None
+        if call.status == "waiting_approval" and answer is None:
+            # A sibling grant can be revoked after this wait was scheduled for recheck.
+            if not cls.can_release(call, grants):
+                return call
+            answer = authority.pending_answer
+        elif call.status == "waiting_approval" and answer is not None:
+            if answer.get("approved") is not True:
                 return call.failure(
-                    "approval_declined", str((answer or {}).get("reason") or "approval declined")
+                    "approval_declined", str(answer.get("reason") or "approval declined")
                 )
             if not has_bound_workspace:
                 return call.failure(
@@ -164,6 +188,12 @@ class CallAuthorization:
                 return call.failure(
                     "binding_changed", "pending approval is missing file scope binding"
                 )
+            if answer.get("for_session") is True:
+                if not effective_base_dir:
+                    return call.failure("workspace_changed", "cannot verify session directory")
+                requested_grant = SessionToolGrant(
+                    definition.binding, workspace, effective_base_dir
+                )
             answer = authority.pending_answer
 
         action = call.host.get("action")
@@ -184,6 +214,7 @@ class CallAuthorization:
             bound_file_scope=bound_file_scope,
             reviewer_id=reviewer_id,
             reviewer_reason=reviewer_reason,
+            requested_grant=requested_grant,
         )
 
     def bind_file_scope(self, file_scope: FileScope | None) -> ToolCallRecord | None:
@@ -244,9 +275,10 @@ class CallAuthorization:
                     return self.call.failure(
                         "locked_arguments", "a started call cannot change its arguments"
                     )
-                if self.granted == "user":
+                if self.granted == "user" or self.call.status == "waiting_approval":
                     self.requires_human_approval = True
                 self.granted = "none"
+                self.requested_grant = None
                 self.has_bound_file_scope = False
                 self.bound_file_scope = None
                 self.reviewer_id = None
@@ -278,7 +310,18 @@ class CallAuthorization:
             return restrict_requirement(requirement, "ask")
         return requirement
 
-    def evaluate(self, requirement: AuthorizationRequirement) -> AuthorizationRequirement:
+    def evaluate(
+        self, requirement: AuthorizationRequirement, grants: tuple[SessionToolGrant, ...] = ()
+    ) -> AuthorizationRequirement:
+        # A standing permission satisfies policy only. Hooks and changed proposals
+        # can still require a fresh, call-specific decision.
+        if requirement in {"ask", "review"} and any(
+            grant.binding == self.call.authority.binding
+            and grant.workspace == self.checked_workspace
+            and grant.base_dir == self.checked_base_dir
+            for grant in grants
+        ):
+            requirement = "allow"
         return evaluate_grant(self.effective_requirement(requirement), self.granted)
 
     def apply_review(self, reviewer_id: str, decision: ReviewDecision) -> None:
@@ -315,7 +358,9 @@ class CallAuthorization:
             return replace(self.call, authority=authority).failure(
                 "approval_unattended_declined", message
             )
-        call = self.call.with_host(**self._target_facts())
+        call = self.call.with_host(
+            **self._target_facts(), session_eligible=not self.requires_human_approval
+        )
         call = replace(call, authority=replace(call.authority, pending_answer=self.answer))
         return call.wait("waiting_approval", self.action, call.interaction or {})
 

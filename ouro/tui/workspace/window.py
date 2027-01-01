@@ -179,13 +179,14 @@ class Window:
             composer = self.surface.composer
             composer.set_subagent_placeholder()
             return
-        interaction = self.state.interaction.pending
-        if interaction is not None and interaction.kind == "question":
-            placeholder = {
-                "feedback": Composer.REVIEW_FEEDBACK_PLACEHOLDER,
-                "freeform": Composer.FREEFORM_PLACEHOLDER,
-                None: Composer.QUESTION_PLACEHOLDER,
-            }[self.state.interaction.reply]
+        if self.surface.composer.in_temporary_reply:
+            return
+        if self.state.interaction.panel == "review":
+            placeholder = (
+                Composer.REVIEW_FEEDBACK_PLACEHOLDER
+                if self.state.interaction.reply
+                else Composer.QUESTION_PLACEHOLDER
+            )
         elif self.has_active_run():
             composer = self.surface.composer
             composer.set_active_run_placeholder()

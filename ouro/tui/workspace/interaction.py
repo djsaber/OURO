@@ -27,7 +27,14 @@ class InteractionFlow:
     def __post_init__(self) -> None:
         self.runner = LatestRunner(self.read_agent_interactions, self.apply_agent_interactions)
 
-    async def respond(self, interaction: PendingInteraction, answer: JsonValue) -> None:
+    async def respond(
+        self,
+        interaction: PendingInteraction,
+        answer: JsonValue,
+        *,
+        for_session: bool = False,
+        reason: str | None = None,
+    ) -> None:
         session = self.win.state.session
         if not session.allows("respond"):
             return
@@ -40,7 +47,9 @@ class InteractionFlow:
             if approval:
                 if not isinstance(answer, bool):
                     raise ValueError("Approval requires a yes or no decision")
-                result = await sessions.resolve_approval(interaction=interaction, approved=answer)
+                result = await sessions.resolve_approval(
+                    interaction=interaction, approved=answer, for_session=for_session, reason=reason
+                )
             else:
                 result = await sessions.answer(interaction=interaction, answer=answer)
             if result is not None:
@@ -67,8 +76,17 @@ class InteractionFlow:
                 self.sync_input_state(self.win.state.interaction.pending, focus=True)
 
     def on_interaction_bar_decision(self, message: InteractionBar.Decision) -> None:
+        if message.interaction != self.win.state.interaction.pending:
+            return
         self.win.start(
-            partial(self.respond, message.interaction, message.approved), group="interaction"
+            partial(
+                self.respond,
+                message.interaction,
+                message.approved,
+                for_session=message.for_session,
+                reason=message.reason,
+            ),
+            group="interaction",
         )
 
     def submit_answer(self, message: AskUserPanel.Completed | ReviewPanel.Completed) -> None:
@@ -152,10 +170,20 @@ class InteractionFlow:
 
     def pending_approval_count(self, interaction: PendingInteraction) -> int:
         projection = self.win.state.session.projection
-        if projection is None:
-            return 1
-        pending = tuple(item for item in projection.pending_interactions if item.kind == "approval")
-        return len(pending) if interaction in pending else 1
+        pending = (
+            self.win.state.interaction.agents
+            if interaction.is_subagent
+            else projection.pending_interactions
+            if projection
+            else ()
+        )
+        return sum(
+            item.kind == "approval"
+            and item.session_id == interaction.session_id
+            and item.run_id == interaction.run_id
+            and item.batch_id == interaction.batch_id
+            for item in pending
+        )
 
     def sync_interaction(self, interaction: PendingInteraction | None) -> None:
         if not self.win.surface_available():
@@ -169,8 +197,11 @@ class InteractionFlow:
                 self.win.conversation.preserve_interaction_tail()
             state.panel = "approval" if interaction else None
             state.reply = None
+            pending_count = 1
+            if interaction is not None and interaction.kind == "approval":
+                pending_count = self.pending_approval_count(interaction)
+            interaction_bar.show_interaction(interaction, pending_count=pending_count)
             if interaction is not None and interaction.kind == "question":
-                interaction_bar.show_interaction(None)
                 review_request = project_review(interaction)
                 state.panel = "review" if review_request is not None else "question"
                 if review_request is not None:
@@ -182,19 +213,12 @@ class InteractionFlow:
                         project_question_form(interaction.tool_name, interaction.request),
                         interaction,
                     )
-                self.win.sync_composer_placeholder()
-                self.sync_input_state(interaction, focus=True)
-                return
-            ask_user.hide_panel()
-            review_panel.hide_panel()
-            interaction_bar.show_interaction(
-                interaction,
-                pending_count=(
-                    self.pending_approval_count(interaction)
-                    if interaction is not None and interaction.kind == "approval"
-                    else 1
-                ),
-            )
+            else:
+                ask_user.hide_panel()
+                review_panel.hide_panel()
+            if state.panel in {"approval", "question"}:
+                self.win.close_attachment_menu()
+            self.win.surface.sync_reply()
             self.win.sync_composer_placeholder()
             self.sync_input_state(interaction, focus=True)
 
@@ -222,15 +246,19 @@ class InteractionFlow:
         target: Widget = composer
         disabled = False
         if interaction is not None and interaction.kind == "approval":
-            disabled = True
-            target = self.win.surface.interaction_bar
+            bar = self.win.surface.interaction_bar
+            disabled = bar.disabled
+            target = composer if bar.editing_reason else bar
         elif interaction is not None and interaction.kind == "question":
-            review_panel = self.win.surface.review
-            ask_user = self.win.surface.questions
             state = self.win.state.interaction
-            disabled = state.reply is None
-            if disabled:
-                target = review_panel if state.panel == "review" else ask_user
+            if state.panel == "review":
+                disabled = state.reply is None
+                if disabled:
+                    target = self.win.surface.review
+            else:
+                questions = self.win.surface.questions
+                disabled = questions.disabled
+                target = composer if questions.awaiting_freeform else questions
         composer.disabled = disabled or compacting
         if focus and self.win.app.app_focus and not compacting:
             target.focus()

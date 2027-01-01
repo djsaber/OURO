@@ -15,6 +15,7 @@ from ouro.kernel.session import (
     SessionModeState,
     SessionSnapshot,
     SessionState,
+    SessionToolGrant,
     SessionUiMeta,
 )
 
@@ -137,7 +138,15 @@ def snapshot(db: sqlite3.Connection, sid: str) -> SessionSnapshot:
         r["media_elided_through_seq"],
         bool(r["queue_paused"]),
     )
-    return SessionSnapshot(meta(r), ui(r), state, _active_modes(r), lineage(r))
+    grants = tuple(
+        SessionToolGrant(json.loads(binding), r["workspace"], base)
+        for binding, base in db.execute(
+            "SELECT binding_json,base_dir FROM session_tool_grants "
+            "WHERE session_id=? ORDER BY identity",
+            (sid,),
+        )
+    )
+    return SessionSnapshot(meta(r), ui(r), state, _active_modes(r), lineage(r), grants)
 
 
 def get_run(db: sqlite3.Connection, sid: str, rid: str) -> RunRecord:

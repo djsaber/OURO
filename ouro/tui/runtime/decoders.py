@@ -94,6 +94,7 @@ def read_session(row: dict[str, Any]) -> SessionView:
         reasoning=ReasoningRequest(**meta["reasoning"]),
         approval_mode=meta["approval_mode"],
         unattended=bool(meta["unattended"]),
+        allowed_tools=tuple(g["binding"]["identity"] for g in row.get("tool_grants", ())),
         lineage=SessionLineage(**row["lineage"]) if row.get("lineage") else None,
         title=ui["title"],
         tags=tuple(ui.get("tags", ())),

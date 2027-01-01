@@ -88,7 +88,7 @@ async def test_windows_observe_abort_and_approval_from_the_second_window(tmp_pat
                     await second.pause(0.02)
             [approval] = b.state.session.projection.pending_interactions
             assert a.state.session.projection.pending_interactions == (approval,)
-            await b.workspace.interactions.respond(approval, True)
+            await b.workspace.interactions.respond(approval, True, for_session=True)
             async with asyncio.timeout(10):
                 while any(
                     not any(
@@ -102,4 +102,13 @@ async def test_windows_observe_abort_and_approval_from_the_second_window(tmp_pat
                 not a.state.session.projection.pending_interactions
                 and not b.state.session.projection.pending_interactions
             )
+            for app in (a, b):
+                assert app.state.session.projection.allowed_tools == ("goal:GetGoal",)
+            await second.press("slash", *"approval", "enter")
+            assert b.window.choices.arguments[-1].value == "revoke goal:GetGoal"
+            await a.client.sessions.revoke_tool_grant("goal:GetGoal")
+            async with asyncio.timeout(10):
+                while any(app.state.session.projection.allowed_tools for app in (a, b)):
+                    await second.pause(0.02)
+            assert [item.value for item in b.window.choices.arguments] == ["ask", "review", "auto"]
         await asyncio.wait_for(server.wait_idle(), 2)

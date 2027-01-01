@@ -223,14 +223,13 @@ OURO_TUI_CSS = """
         color: $ouro-text-primary;
         background: $ouro-panel;
         border-top: none;
-        border-right: solid $ouro-progress-track;
+        border-right: none;
         border-bottom: none;
         border-left: solid $ouro-border-subtle;
     }
 
     .approval-panel:focus {
         border-left: solid $ouro-theme;
-        border-right: solid $ouro-border-focus;
     }
 
     .approval-title {
@@ -252,27 +251,58 @@ OURO_TUI_CSS = """
         scrollbar-gutter: auto;
     }
 
+    #interaction-bar.compact {
+        padding: 0 1;
+    }
+
+    #interaction-bar.compact #approval-arguments {
+        margin: 0;
+    }
+
     #interaction-summary {
         height: auto;
-        margin-bottom: 1;
+    }
+
+    #approval-arguments {
+        height: auto;
+        margin: 1 0;
+        padding-left: 2;
+        overflow-x: hidden;
+        overflow-y: auto;
+        scrollbar-size-vertical: 1;
+        scrollbar-background: transparent;
+        scrollbar-color: $ouro-border-focus;
+    }
+
+    #approval-json {
+        height: auto;
+    }
+
+    #question-viewport {
+        height: auto;
+        margin: 0 $conversation-right-gutter 0 $conversation-left-gutter;
+        background: $ouro-panel;
+        scrollbar-gutter: auto;
+        scrollbar-size-vertical: 1;
+    }
+
+    #ask-user-panel.compact {
+        padding: 0 1;
     }
 
     #ask-user-panel {
         height: auto;
-        max-height: 18;
-        margin: 0 $conversation-right-gutter 0 $conversation-left-gutter;
         padding: 1 2;
         color: $ouro-text-primary;
         background: $ouro-panel;
         border-top: none;
-        border-right: solid $ouro-progress-track;
+        border-right: none;
         border-bottom: none;
         border-left: solid $ouro-border-subtle;
     }
 
     #ask-user-panel:focus {
         border-left: solid $ouro-theme;
-        border-right: solid $ouro-border-focus;
     }
 
     #review-panel {
@@ -355,6 +385,16 @@ OURO_TUI_CSS = """
         scrollbar-gutter: auto;
     }
 
+    #composer.temporary-reply {
+        height: $composer-min-height;
+    }
+
+    #composer.temporary-reply.compact {
+        height: 1;
+        min-height: 1;
+        padding: 0 2;
+    }
+
     #composer:focus {
         border-left: solid $ouro-theme;
     }
@@ -375,7 +415,7 @@ OURO_TUI_CSS = """
         height: auto;
         max-height: 8;
         margin: 0 $conversation-right-gutter 0 $conversation-left-gutter;
-        padding: 1 2 0 2;
+        padding: 0 2;
         color: $ouro-text-primary;
         background: $ouro-panel;
         border-top: none;

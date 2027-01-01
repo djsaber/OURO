@@ -195,6 +195,12 @@ CREATE TABLE session_lineage (
  source_epoch INTEGER NOT NULL, source_seq INTEGER NOT NULL
 );
 CREATE INDEX lineage_source ON session_lineage(source_id,kind);
+-- Session tool approvals (home-local, never archived or trashed)
+CREATE TABLE session_tool_grants (
+ session_id TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+ identity TEXT NOT NULL, binding_json TEXT NOT NULL, base_dir TEXT NOT NULL,
+ PRIMARY KEY(session_id, identity)
+);
 -- Recycle bin and interrupted-move recovery sentinels (home-local)
 CREATE TABLE trash_trees (
  trash_id TEXT PRIMARY KEY, root_session_id TEXT NOT NULL, created_at TEXT NOT NULL

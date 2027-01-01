@@ -211,6 +211,16 @@ async def test_discovery_rejects_incompatible_running_engine_immediately(tmp_pat
             await asyncio.wait_for(discover(tmp_path), timeout=2)
 
 
+async def test_revoke_requires_a_tool_identity_and_reports_missing_grants(tmp_path):
+    async with windows(tmp_path, PausedProvider()) as (_, _, client, _):
+        saved = await client.request("POST", "/v1/sessions", workspace=str(tmp_path))
+        url = f"/v1/sessions/{saved['meta']['session_id']}/approvals/revoke"
+        for value in ("", "  \t", None):
+            with pytest.raises(ValueError, match="identity"):
+                await client.request("POST", url, identity=value)
+        assert await client.request("POST", url, identity="missing") == {"revoked": False}
+
+
 async def test_invalid_session_workspace_does_not_default_to_engine_directory(tmp_path):
     async with windows(tmp_path, PausedProvider()) as (_, _, client, _):
         url = "/v1/sessions"
@@ -272,7 +282,7 @@ async def test_discovery_surfaces_child_engine_startup_error(tmp_path):
     with pytest.raises(
         RuntimeError,
         match=r"local engine exited during startup: unrecognized ouro\.db format "
-        r"\(schema version 10, expected 14",
+        r"\(schema version 10, expected 15",
     ):
         await discover(tmp_path, idle_timeout=1)
     assert database.read_bytes() == before

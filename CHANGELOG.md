@@ -2,6 +2,12 @@
 
 Releases appear newest first. Commands, storage formats, and compatibility notes apply to the version shown.
 
+## Unreleased
+
+- Review full tool arguments in a scrollable JSON panel, deny a single call with feedback, or allow a tool for this session. Open `/approval` to revoke grants.
+- Question menus now show only the supplied choices. Press `Tab` or click the input to type a custom reply, including a note alongside checked choices. Use `Esc` or `Tab` to return to the choices without changing your conversation draft.
+- The local engine now uses protocol 10. Close older windows before upgrading. Opening a version 14 home upgrades its database to version 15 automatically. Older builds cannot open the upgraded database. Session archives remain at version 9 and exclude session grants.
+
 ## 0.5.3 — 2027-01-01
 
 - Side conversations now work as full conversations with live status and title updates in the navigation bar, and you can reference related conversations directly with `@session`. OURO can also list and read related conversations on demand within your delegation and approval boundaries.

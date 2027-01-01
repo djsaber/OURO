@@ -26,7 +26,7 @@ def required(row: sqlite3.Row | None, identity: str) -> sqlite3.Row:
     return row
 
 
-_SCHEMA_VERSION = 14
+_SCHEMA_VERSION = 15
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
@@ -59,6 +59,14 @@ class Database:
                     conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         application = conn.execute("PRAGMA application_id").fetchone()[0]
+        if version == 14 and application == 1330991695:
+            with self.transaction(write=True):
+                if conn.execute("PRAGMA user_version").fetchone()[0] == 14:
+                    schema = _SCHEMA_PATH.read_text("utf-8")
+                    start = schema.index("CREATE TABLE session_tool_grants ")
+                    conn.execute(schema[start : schema.index(";", start)])
+                    conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != _SCHEMA_VERSION or application != 1330991695:
             if application == 1330991695:
                 raise ValueError(

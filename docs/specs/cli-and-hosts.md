@@ -43,6 +43,8 @@ Command groups using `--json` return a JSON object with a top-level `status` (`"
 
 The server includes `wait_id` in pending approval and question views. CLI, terminal windows and clients answering on behalf of a child return the observed ID unchanged. Stale or missing IDs conflict with an identified wait. Refreshing the interaction obtains the current decision. A legacy pending wait can have a null ID.
 
+Engine protocol 10 accepts `{"approved": true, "for_session": true}` or `{"approved": false, "reason": "Use the staging folder"}` in the `answer` field of the existing interaction resolution endpoint. Omitting `for_session` keeps approval local to the call. Session snapshots expose `tool_grants`. Send the exact `binding.identity` as `{"identity": "..."}` to `POST /v1/sessions/{id}/approvals/revoke` to remove a grant. Blank identities are invalid. The response reports `{"revoked": true}` when a grant was removed and `{"revoked": false}` when it was absent. A removal notifies other windows.
+
 ## Programmatic tool calling (PTC)
 
 Install the optional `ouro-agent[ptc]` extra in the environment running OURO. Source checkouts can use `uv sync --extra ptc` and `uv run --extra ptc ouro`. The qualification matrix covered Python 3.14 on Windows x64, Linux x86_64 with pidfd support, and macOS arm64 and x86_64. PTC requires `pydantic-monty` (with its worker binary) and `psutil`. The host checks these dependencies when enabling PTC, preparing a default model request with PTC enabled and starting or rebuilding a program. An unavailable worker raises a configuration error. The engine and settings UI can still open so the user can disable PTC. Disabled installations can run without these packages.
@@ -90,7 +92,11 @@ Create and edit forms show **Unsaved** in the title while changes are pending. C
 
 ### Keyboard shortcuts
 
-While typing review feedback or an Other answer, press `Esc` to discard the draft reply and return to the choices. Manual compaction keeps the composer disabled in the conversation being summarized. Switching conversations leaves the new conversation’s input and focus independent.
+During tool approval, the choices and bottom input stay visible. Press `Tab` or click the input to type a denial reason. `Enter` denies only the current call if the reason contains text. `Esc` or `Tab` discards the reason and returns to the selected choice. The reason stays separate from conversation drafts, commands and input history. `Alt+Up` / `Alt+Down` and `PageUp` / `PageDown` still scroll the tool arguments while you type.
+
+Question forms show only the supplied options. Press `Tab` or click the input for a custom reply. `Enter` accepts nonblank text as the single answer or appends it to checked choices for a multi-select field. `Esc` or `Tab` discards the temporary reply and keeps the cursor and checked choices. Fields without options focus the input directly and keep it focused on `Esc` and `Tab`. Use `Left` and `Right` on the choices or in an empty text-only field to revisit answers. The final field submits the form. Failed submissions retain the text for retry. Each new question starts at the top. You can page through the question while choosing options or typing a reply, including in text-only fields.
+
+While typing review feedback, press `Esc` to discard the draft reply and return to the choices. Manual compaction keeps the composer disabled in the conversation being summarized. Switching conversations leaves the new conversation’s input and focus independent.
 
 The focused control handles local actions first. `Enter` confirms a menu choice or an inline field. `Esc` returns to the parent menu or cancels an edit.
 
@@ -108,7 +114,8 @@ The focused control handles local actions first. `Enter` confirms a menu choice 
 | `Alt+T` | Cycle reasoning settings |
 | `Alt+A` | Cycle safe approval modes (`ask` ↔ `review`) |
 | `Alt+Home`, `Alt+End` | Jump to the top or bottom |
-| `Alt+Up`, `Alt+Down` | Move between user messages or past the last one to the bottom |
+| `Alt+Up`, `Alt+Down` | Page through questions or tool arguments, otherwise move between user messages |
+| `PageUp`, `PageDown` | Page through questions or tool arguments, including while typing a reply |
 | `Alt+Left`, `Alt+Right` | Navigate side conversations, the return node, and child agents |
 | `Ctrl+C` | Copy a selection or abort the active run |
 | `F1` | Open help |
@@ -123,6 +130,7 @@ Type a slash at the start of the composer for completion. Built-in names take pr
 - `/fork` or `/branch` copies history. Select `full` or a message such as `#3`. `/btw` opens a side conversation.
 - `/model <provider/endpoint>` selects a route. `/thinking` or `/reasoning` sets reasoning preferences. `/thoughts expand` and `/thoughts collapse` affect display only.
 - Open `/approval` or click the approval indicator to select `ask`, `review` or `auto` (`full_auto`). Tab toggles unattended operation immediately. You can also type `/approval away on` or `/approval away off`. The status line shows `/away` when unattended operation is enabled.
+- When session grants exist, the approval menu also shows **Revoke** actions. Use `/approval revoke <identity>` to remove one grant. After `revoke`, type a space and a tool name or identity prefix to filter the list. Select a match and press `Enter`.
 - `/approval auto/away` applies the same settings as `ouro session afk <id> on`. The CLI command `ouro session afk <id> off` resets both settings to interactive `ask`. Queued approval commands are cancelled if you switch conversations before execution. Changes leave pending requests intact.
 - `/context` shows the latest ordinary model request and completed reply for the visible session or a supplied session ID. `/compact` requests compaction. `/summary` displays the latest summary.
 - `/unqueue` recovers pending input. `/edit #N` loads a user message. Submission replaces that message and the history after it.

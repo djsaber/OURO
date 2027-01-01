@@ -55,3 +55,35 @@ def test_concurrent_first_open_and_threaded_borrows_keep_all_commits(tmp_path):
                 "1",
                 "2",
             }
+
+
+def test_upgrading_v14_preserves_sessions_without_granting_consent(tmp_path, monkeypatch):
+    with SQLiteStore(tmp_path) as store:
+        original = store.ledger.create_session(SessionMeta(), SessionUiMeta("saved"))
+    with closing(sqlite3.connect(tmp_path / "ouro.db")) as db, db:
+        db.execute("DROP TABLE session_tool_grants")
+        db.execute("PRAGMA user_version=14")
+
+    # Fail after the table was created but before the new version is recorded.
+    connect = sqlite3.connect
+
+    def deny_version_write(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_authorizer(
+            lambda op, name, value, *_: (
+                sqlite3.SQLITE_DENY
+                if op == sqlite3.SQLITE_PRAGMA and name == "user_version" and value is not None
+                else sqlite3.SQLITE_OK
+            )
+        )
+        return db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", deny_version_write)
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            SQLiteStore(tmp_path)
+    with closing(connect(tmp_path / "ouro.db")) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert not db.execute("PRAGMA table_info(session_tool_grants)").fetchall()
+    with SQLiteStore(tmp_path) as reopened:
+        assert reopened.query.get_session(original.meta.session_id) == original

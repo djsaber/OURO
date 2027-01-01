@@ -191,6 +191,10 @@ async def dispatch(
             )
         case "GET", ["v1", "sessions", sid]:
             return sessions.get(sid)
+        case "POST", ["v1", "sessions", sid, "approvals", "revoke"]:
+            if not isinstance(body.get("identity"), str) or not body["identity"].strip():
+                raise ValueError("a tool identity is required")
+            return {"revoked": sessions.revoke_tool_grant(sid, body["identity"])}
         case "PATCH", ["v1", "sessions", sid, "meta"]:
             return sessions.update_meta(sid, cast(SessionMetaPatch, body))
         case "PATCH", ["v1", "sessions", sid, "ui"]:

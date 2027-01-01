@@ -19,6 +19,7 @@ from ouro.kernel.session import (
     SessionMetaPatch,
     SessionModeState,
     SessionSnapshot,
+    SessionToolGrant,
     SessionUiMeta,
     SessionUiMetaPatch,
     TrashedTree,
@@ -307,6 +308,9 @@ class SessionLedger:
                         "subagent approval_mode and unattended are fixed at creation and "
                         "cannot be changed"
                     )
+            if meta and "workspace" in meta:
+                if records.session_row(db, session_id)["workspace"] != meta["workspace"]:
+                    db.execute("DELETE FROM session_tool_grants WHERE session_id=?", (session_id,))
             if values:
                 values["updated_at"] = stamp(now())
                 assignments = ",".join(f"{key}=?" for key in values)
@@ -319,6 +323,14 @@ class SessionLedger:
                     args += (generated_for_epoch,)
                 db.execute(f"UPDATE sessions SET {assignments} WHERE {where}", args)
             return records.snapshot(db, session_id)
+
+    def revoke_tool_grant(self, session_id: str, identity: str) -> bool:
+        with self.db.transaction(write=True, durable=True) as db:
+            deleted = db.execute(
+                "DELETE FROM session_tool_grants WHERE session_id=? AND identity=?",
+                (session_id, identity),
+            )
+            return deleted.rowcount == 1
 
     def trash_tree(
         self, session_id: str, confirmed: tuple[str, ...], *, from_catalog: bool = False
@@ -578,6 +590,7 @@ class SessionLedger:
         calls: tuple[ToolCallRecord, ...],
         outcomes: tuple[ToolOutcomeRecord, ...],
         complete_batch_id: str | None = None,
+        tool_grant: SessionToolGrant | None = None,
         messages: tuple[MessageRecord, ...] = (),
         mode_updates: tuple[ModeMutation, ...] = (),
     ) -> None:
@@ -610,6 +623,19 @@ class SessionLedger:
                             record_outcome(db, session_id, run.run_id, outcome)
                         return
                 _advance(db, session_id, run)
+                if tool_grant is not None:
+                    row = records.session_row(db, session_id)
+                    if row["kind"] != "primary" or row["workspace"] != tool_grant.workspace:
+                        raise ConflictError("session cannot accept this tool approval")
+                    db.execute(
+                        "INSERT OR REPLACE INTO session_tool_grants VALUES (?,?,?,?)",
+                        (
+                            session_id,
+                            tool_grant.identity,
+                            encode(tool_grant.binding),
+                            tool_grant.base_dir,
+                        ),
+                    )
                 save_calls(
                     db, session_id, run.run_id, calls, outcomes, complete_batch_id=complete_batch_id
                 )
