@@ -149,10 +149,10 @@ class MediaProjection:
             else:
                 uri = str(block.get("uri") or "")
                 scheme = uri[:8].lower()
-                if kind == "image" and scheme.startswith(("http://", "https://")):
+                if kind in {"image", "video"} and scheme.startswith(("http://", "https://")):
                     protocol, rest = uri.split(":", 1)
                     normalized[id(block)] = {"uri": protocol.lower() + ":" + rest}
-                    if not mime:
+                    if not mime and kind == "image":
                         continue
                     size = 0
                 elif scheme.startswith("data:"):

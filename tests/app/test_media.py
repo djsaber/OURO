@@ -489,3 +489,42 @@ def test_unusable_media_source_is_explained_to_model(home, kind, uri):
         frames = context_frames((MessageRecord("user", [{"type": kind, "uri": uri}], seq=1),))
         result, _ = h.context.media.prepare(h.create(), frozenset({kind}), frames, 0)
         assert f"Unsupported {kind} URI" in result[0].messages[0].content[0]["text"]
+
+
+async def test_inspection_and_chat_encode_the_same_normalized_media(home):
+    from ouro.kernel.provider_input import model_message
+    from ouro.providers.openai_chat_completions.codec import messages_to_chat_completions
+
+    provider = Script()
+    provider.input_modalities = frozenset({"audio", "video"})
+    with home(provider) as h:
+        sid = h.create()
+        source = MessageRecord(
+            "user",
+            [
+                {"type": "audio", "uri": "DATA:AUDIO/WAV;BASE64,YQ=="},
+                {
+                    "type": "video",
+                    "uri": "HTTPS://example.org/Movie",
+                    "media_type": "VIDEO/MP4;codecs=avc1",
+                },
+                {"type": "audio", "uri": "https://example.org/sound"},
+            ],
+        )
+        run = h.store.ledger.start_run(
+            sid, RunRecord(sid, 0), consumed_input_ids=(), messages=(source,)
+        )
+        async with h.engine.open_attempt(sid) as attempt:
+            attempt.attach(run)
+            request = (await h.pipeline.prepare_turn(attempt)).request
+            h.store.ledger.commit_turn_step(sid, run, messages=(), request_header=request.header)
+        prepared = request.frames[0].messages[0]
+        preview = h.context.inspect(sid, content=True)["provider_context"]["messages"][0]
+        assert preview["content"] == prepared.content
+        [wire] = messages_to_chat_completions(
+            [model_message(prepared)], system_prompt="", provider_id="p", model_id="m"
+        )
+        audio, video, omission = wire["content"]
+        assert audio["input_audio"] == {"format": "wav", "data": "YQ=="}
+        assert video["video_url"]["url"] == "https://example.org/Movie"
+        assert "Unsupported audio URI" in omission["text"]

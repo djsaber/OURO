@@ -223,12 +223,13 @@ def content_part(block: dict[str, Any]) -> ContentPart:
             raise ValueError(f"invalid content type: {block['type']}")
 
 
-def model_message(message: MessageRecord) -> ModelMessage:
-    parts: list[ContentPart] = []
+def split_message(message: MessageRecord) -> tuple[ModelMessage, list[dict[str, Any]]]:
+    """Separate envelope and raw parts so inspection can reference unprojected history."""
+    parts: list[dict[str, Any]] = []
     calls: list[ToolCallRequest] = []
     result = None
     if isinstance(message.content, str):
-        parts.append(TextContent(text=message.content))
+        parts.append({"type": "text", "text": message.content})
     else:
         for item in message.content:
             block: dict[str, Any] = item
@@ -254,21 +255,17 @@ def model_message(message: MessageRecord) -> ModelMessage:
                     value = block["result"]
                     body = value.get("content", value) if isinstance(value, dict) else value
                     if isinstance(body, list):
-                        parts.extend(content_part(b) for b in body if isinstance(b, dict))
+                        parts.extend(b for b in body if isinstance(b, dict))
                     else:
-                        parts.append(
-                            TextContent(
-                                text=body
-                                if isinstance(body, str)
-                                else json.dumps(body, ensure_ascii=False)
-                            )
+                        text = (
+                            body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
                         )
+                        parts.append({"type": "text", "text": text})
                 case _:
-                    parts.append(content_part(block))
+                    parts.append(block)
     replay = message.continuation
     return ModelMessage(
         role=message.role,
-        content=parts,
         tool_calls=calls,
         tool_result=result,
         semantic_tag=message.meta.semantic_tag,
@@ -277,7 +274,13 @@ def model_message(message: MessageRecord) -> ModelMessage:
         provider_continuation=ProviderContinuationArtifact(**cast(dict[str, Any], replay))
         if replay
         else None,
-    )
+    ), parts
+
+
+def model_message(message: MessageRecord) -> ModelMessage:
+    model, blocks = split_message(message)
+    model.content.extend(content_part(block) for block in blocks)
+    return model
 
 
 def visible_messages(

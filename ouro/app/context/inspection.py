@@ -16,9 +16,9 @@ from ouro.kernel.provider_input import (
     content_part,
     message_fields,
     model_message,
-    provider_message,
     provider_order,
     provider_tool,
+    split_message,
     visible_messages,
 )
 from ouro.kernel.values import JsonObject
@@ -98,13 +98,13 @@ def _message_tokens(message: MessageRecord, options: JsonObject) -> int:
 
 
 def _skeleton(message: dict[str, Any], source: MessageRecord) -> dict[str, Any]:
-    original = provider_message(source)
+    _, original = split_message(source)
     blocks: list[int | dict[str, Any]] = []
-    for index, (value, before) in enumerate(
-        zip(message["content"], original["content"], strict=True)
-    ):
+    for index, (value, before) in enumerate(zip(message["content"], original, strict=True)):
         resource_id = before.get("resource_id")
-        if value == before and not source.meta.upload_blocks:
+        if (
+            value == before or before.get("type") == "skill_activation"
+        ) and not source.meta.upload_blocks:
             blocks.append(index)
         elif resource_id and value.get("type") in {"image", "audio", "video"}:
             blocks.append(
@@ -228,11 +228,11 @@ def _materialize(
                 return
             source = next(sources, None)
         raise ValueError("Incomplete request history")
-    original = model_message(source)
+    original, blocks = split_message(source)
     content = []
     for block in skeleton["content"]:
         if isinstance(block, int):
-            content.append(original.content[block])
+            content.append(content_part(blocks[block]))
         elif resource := block.get("resource_id"):
             uri = resource_uri(
                 resources, session_id, resource, block["media_type"], block.get("uri_prefix")
