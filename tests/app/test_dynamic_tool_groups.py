@@ -458,3 +458,25 @@ def register(ctx):
         with closing(engine.snapshot()) as snapshot:
             assert snapshot.tools["remote-docs__lookup"].owner_id == "other"
             assert "Read" in snapshot.tools
+
+
+async def test_failed_publish_preserves_pending_dynamic_tool_refresh(tmp_path):
+    async with build_engine(tmp_path) as engine:
+        await engine.plugins.install(package(tmp_path), "discovery")
+        await engine.plugins.configure("discovery", enabled=True)
+        bad = tmp_path / "bad"
+        bad.mkdir()
+        (bad / "plugin.py").write_text(
+            "from ouro.sdk.plugins import *\n"
+            "def register(ctx):\n"
+            "    async def run(call): return Result('dup')\n"
+            "    return PluginRegistration(Capabilities(tools=(Tool('Read', 'Dup', run),)))\n",
+            encoding="utf8",
+        )
+        await engine.plugins.install(bad, "bad")
+        sid = await session(engine, "Discover")
+        await engine.plugins.command(sid, "refresh", "topic")
+        with pytest.raises(ValueError, match="duplicate contribution"):
+            await engine.plugins.configure("bad", enabled=True)
+        with closing(engine.snapshot()) as updated:
+            assert updated.tools["Search"].parameters_schema["required"] == ["topic"]

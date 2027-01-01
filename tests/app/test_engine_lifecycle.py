@@ -478,7 +478,7 @@ async def test_plugin_provider_respects_inline_system_projection(inline):
 
 
 async def test_archived_session_reopens_on_admission_and_settings_change(tmp_path):
-    from ouro.kernel.session import QueuedInput, SessionMeta, SessionUiMeta
+    from ouro.kernel.session import QueuedInput, SessionFork, SessionMeta, SessionUiMeta
 
     async with build_engine(tmp_path) as engine:
         sessions = engine.sessions
@@ -491,3 +491,12 @@ async def test_archived_session_reopens_on_admission_and_settings_change(tmp_pat
         assert sessions.get(sid).ui.archived
         sessions.update_meta(sid, {"unattended": True})
         assert not sessions.get(sid).ui.archived
+        side, _ = sessions.fork(SessionFork(sid, None, kind="side"))
+        side_id = side.meta.session_id
+        sessions.archive(side_id)
+        with engine.events.subscribe(sid, {}, include_deltas=False) as updates:
+            assert (await asyncio.wait_for(updates.get(), timeout=1)).kind == "snapshot"
+            sessions.update_meta(side_id, {"unattended": True})
+            event = await asyncio.wait_for(updates.get(), timeout=1)
+            assert event.kind == "agents"
+        assert not sessions.get(side_id).ui.archived

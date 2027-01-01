@@ -424,6 +424,7 @@ async def check_wire_provider(home: Path, options: ProviderRuntimeOptions) -> Pr
 
 def plugin_store(home: Path) -> PluginStore:
     from ouro.adapters.plugins.store import PluginStore
+    from ouro.local.io import read_text_atomic
     from ouro.local.locks import FileMutationLock
     from ouro.local.permissions import publish_private_json
 
@@ -434,6 +435,7 @@ def plugin_store(home: Path) -> PluginStore:
         FileAccessLock,
         FileMutationLock,
         publish_private_json,
+        read_text_atomic,
     )
 
 

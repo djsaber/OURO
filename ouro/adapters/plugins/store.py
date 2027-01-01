@@ -90,9 +90,11 @@ class PluginStore:
         data_lock: Callable[[Path], AbstractContextManager],
         mutation: Callable[[Path], AbstractContextManager],
         publish: Callable[[Path, dict[str, PackageSettings]], None],
+        read_text: Callable[[Path], str],
     ) -> None:
         self.mutation = mutation
         self.publish = publish
+        self.read_text = read_text
         self.data_lock = data_lock
         self.root = home / "extensions"
         self.packages = self.root / "packages"
@@ -102,7 +104,7 @@ class PluginStore:
 
     def _settings(self) -> dict[str, PackageSettings]:
         try:
-            raw = json.loads(self.index.read_text("utf-8"))
+            raw = json.loads(self.read_text(self.index))
         except FileNotFoundError:
             return {}
         except ValueError as exc:

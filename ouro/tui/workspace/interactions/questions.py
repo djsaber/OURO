@@ -23,6 +23,7 @@ class AskUserPanel(Static):
         Binding("right", "next_question", show=False),
         Binding("space", "toggle_option", show=False),
         Binding("enter", "accept", show=False),
+        Binding("escape", "back", show=False),
         Binding("1", "choose(0)", show=False),
         Binding("2", "choose(1)", show=False),
         Binding("3", "choose(2)", show=False),
@@ -113,7 +114,9 @@ class AskUserPanel(Static):
 
     def action_toggle_option(self) -> None:
         request = self._request
-        if request is None or not self._question.multi_select:
+        if request is None or self.disabled or self.awaiting_freeform:
+            return
+        if not self._question.multi_select:
             return
         if self._cursor >= len(self._question.options):
             self._request_freeform()
@@ -126,7 +129,7 @@ class AskUserPanel(Static):
 
     def action_accept(self) -> None:
         request = self._request
-        if request is None:
+        if request is None or self.disabled or self.awaiting_freeform:
             return
         question = self._question
         if self._cursor >= len(question.options):
@@ -141,7 +144,12 @@ class AskUserPanel(Static):
         self._finish_question(question, answers)
 
     def action_choose(self, index: int) -> None:
-        if self._request is None or index > len(self._question.options):
+        if (
+            self._request is None
+            or self.disabled
+            or self.awaiting_freeform
+            or index > len(self._question.options)
+        ):
             return
         self._cursor = index
         if self._question.multi_select and index < len(self._question.options):
@@ -155,7 +163,7 @@ class AskUserPanel(Static):
         return self._request.questions[self._question_index]
 
     def _move_cursor(self, offset: int) -> None:
-        if self._request is None:
+        if self._request is None or self.disabled or self.awaiting_freeform:
             return
         option_count = len(self._question.options) + 1
         self._cursor = (self._cursor + offset) % option_count

@@ -409,8 +409,8 @@ class ExtensionHost:
     def current_catalog(self) -> Catalog:
         with self.catalog_lock:
             if self.started and (self.dirty or self.catalog.tools_changed()):
-                self.dirty = False
                 self.catalog = Catalog(self, self.packages)
+                self.dirty = False
             return self.catalog
 
     def view(self, session: SessionSnapshot) -> sdk.Session:
@@ -618,13 +618,12 @@ class ExtensionHost:
             updated[owner] = loaded
         try:
             with self.catalog_lock:
-                self.dirty = False
                 catalog = Catalog(self, updated)
                 if package:
                     self.store.save(package)
                 else:
                     self.store.remove(self.store.get(owner))
-                self.packages, self.catalog = updated, catalog
+                self.packages, self.catalog, self.dirty = updated, catalog, False
         except BaseException:
             if loaded:
                 await loaded.stack.aclose()

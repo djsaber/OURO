@@ -63,7 +63,10 @@ class MCPRuntimeResource:
     def startup_records(self) -> tuple[MCPServerRecord, ...]:
         """Return current states for servers scheduled during process startup."""
 
-        return tuple(self.manager.get(server_id) for server_id in self._startup_server_ids)
+        records = {record.config.server_id: record for record in self.manager.list()}
+        return tuple(
+            records[server_id] for server_id in self._startup_server_ids if server_id in records
+        )
 
     async def start_server(self, server_id: str) -> MCPServerRecord:
         return await self.manager.start(server_id)
@@ -162,3 +165,6 @@ class MCPRuntimeResource:
                 if current := self.config.get(server_id):
                     await self.reconcile_config(current)
                 raise
+            self._startup_server_ids = tuple(
+                sid for sid in self._startup_server_ids if sid != server_id
+            )

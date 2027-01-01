@@ -109,13 +109,17 @@ class Sessions:
         return (session_id if from_catalog or root not in members else root), members
 
     def update_meta(self, session_id: str, patch: SessionMetaPatch) -> SessionMeta:
-        meta = self.ledger.update_metadata(
+        was_archived = bool(patch) and self.get(session_id).ui.archived
+        updated = self.ledger.update_metadata(
             session_id, meta=patch, ui={"archived": False} if patch else None
-        ).meta
+        )
         self._metadata_changed(
             session_id, settings=bool(patch.keys() - {"approval_mode", "unattended"})
         )
-        return meta
+        if was_archived and (owner := updated.side_owner):
+            with self.events.session(owner) as channel:
+                channel.publish("agents", {})
+        return updated.meta
 
     def update_ui(self, session_id: str, patch: SessionUiMetaPatch) -> SessionUiMeta:
         updated = self.ledger.update_metadata(session_id, ui=patch)

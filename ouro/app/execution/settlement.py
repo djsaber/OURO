@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from ouro.app.extensions import HookRunner, SessionMode
+from ouro.kernel.errors import ConflictError
 from ouro.kernel.message import MessageRecord
 from ouro.kernel.run import RunCheckpoint
 from ouro.kernel.session import ModeMutation, SessionSnapshot
@@ -21,6 +22,7 @@ class Settlement:
     skipped_controls: tuple[str, ...]
     interrupted: bool
     next_activations: tuple[str, ...]
+    rejected_controls: tuple[tuple[str, str], ...] = ()
 
     @property
     def stop(self) -> bool:
@@ -45,6 +47,7 @@ async def settle(
 ) -> Settlement:
     changes = []
     skipped = []
+    rejected: list[tuple[str, str]] = []
     results = batch.results()
     for call, result in zip(batch.latest, results, strict=True):
         edits: list[ModeMutation] = []
@@ -53,14 +56,19 @@ async def settle(
                 skipped.append(call.tool_call_id)
         elif call.status == "completed":
             if result.control is not None and not result.is_error:
-                mutations = SessionMode.edits(
-                    attempt.snapshot,
-                    session,
-                    str(result.control["owner_id"]),
-                    result.control.get("edits"),
-                )
-                edits.extend(mutations)
-                session = replace(session, modes=session.modes.apply(mutations))
+                try:
+                    mutations = SessionMode.edits(
+                        attempt.snapshot,
+                        session,
+                        str(result.control["owner_id"]),
+                        result.control.get("edits"),
+                    )
+                    modes = session.modes.apply(mutations)
+                except ConflictError as exc:
+                    rejected.append((call.tool_call_id, str(exc)))
+                else:
+                    edits.extend(mutations)
+                    session = replace(session, modes=modes)
             async for hook, decision in HookRunner().decisions(
                 attempt.snapshot,
                 "after_tool_call",
@@ -82,6 +90,7 @@ async def settle(
         tuple(skipped),
         interrupted,
         tuple(m.activation_id for m in session.modes.modes),
+        tuple(rejected),
     )
 
 
@@ -106,5 +115,12 @@ def publish_receipts(
     skipped = suffix.results()
     for call, result in zip(suffix.calls, skipped, strict=True):
         messages.append(tool_receipt(call, result, turn_id, driver_id=driver_id))
-    messages.extend(settlement_notes(turn_id, settlement.skipped_controls, settlement.interrupted))
+    messages.extend(
+        settlement_notes(
+            turn_id,
+            settlement.skipped_controls,
+            settlement.interrupted,
+            rejected=settlement.rejected_controls,
+        )
+    )
     return Publication(checkpoint, tuple(messages), tuple(changes), settlement.results + skipped)

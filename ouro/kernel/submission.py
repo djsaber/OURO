@@ -271,7 +271,11 @@ def interrupted_call(call: ToolCallRecord) -> ToolCallRecord:
 
 
 def settlement_notes(
-    turn_id: str | None, skipped: tuple[str, ...], interrupted: bool
+    turn_id: str | None,
+    skipped: tuple[str, ...],
+    interrupted: bool,
+    *,
+    rejected: tuple[tuple[str, str], ...] = (),
 ) -> list[MessageRecord]:
     messages = []
     if skipped:
@@ -280,6 +284,15 @@ def settlement_notes(
                 "harness",
                 "ToolBusinessEffectsNotApplied: interrupted session changes were not "
                 "applied for " + ", ".join(skipped),
+                turn_id=turn_id,
+            )
+        )
+    for tool_call_id, reason in rejected:
+        messages.append(
+            MessageRecord(
+                "harness",
+                f"ToolModeChangeRejected: conflicting session mode change was not "
+                f"applied for {tool_call_id}: {reason}. Active mode unchanged.",
                 turn_id=turn_id,
             )
         )

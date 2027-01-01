@@ -279,6 +279,8 @@ async def test_runtime_resource_auto_start_is_background_and_reports_live_state(
     await asyncio.wait_for(manager.start("fs"), timeout=1)
     assert resource.startup_records[0].status == "connected"
     assert resource.startup_records[0].tool_names == ("fs__read",)
+    await manager.remove("fs")
+    assert resource.startup_records == ()
     await resource.close()
 
 

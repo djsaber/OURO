@@ -372,3 +372,49 @@ async def test_reserved_or_malformed_provider_is_rejected_at_registration(tmp_pa
         await engine.plugins.install(package, "single")
         with pytest.raises(ValueError, match="provider name"):
             await engine.plugins.configure("single", enabled=True)
+
+
+async def test_parallel_conflicting_mode_edits_settle_without_failing_run(tmp_path):
+    from ouro.config.runtime import RuntimeSettingsResolver
+
+    RuntimeSettingsResolver(tmp_path).update_tool_execution(mode="parallel", max_concurrency=4)
+    package = tmp_path / "parallel_modes"
+    package.mkdir()
+    (package / "plugin.py").write_text(
+        """from ouro.sdk.plugins import *
+def register(ctx):
+    async def alpha(call):
+        return Result('alpha', edits=(ModeEdit('alpha', {'v': 1}, exclusive=True),))
+    async def beta(call):
+        return Result('beta', edits=(ModeEdit('beta', {'v': 2}, exclusive=True),))
+    return PluginRegistration(
+        Capabilities(
+            tools=(
+                Tool('AlphaMode', 'Enter alpha.', alpha, effect='control', parallel=True),
+                Tool('BetaMode', 'Enter beta.', beta, effect='control', parallel=True),
+            )
+        ),
+        modes=(
+            SessionMode('alpha', exclusive_domain='shared'),
+            SessionMode('beta', exclusive_domain='shared'),
+        ),
+    )
+""",
+        encoding="utf8",
+    )
+    provider = Script(
+        [call("AlphaMode", {}, 0), call("BetaMode", {}, 1), ProviderStreamEvent("done")],
+        reply("Kept active mode."),
+    )
+    async with build_engine(tmp_path, providers={"default": lambda _: provider}) as engine:
+        await engine.plugins.install(package, "parallel_modes")
+        await engine.plugins.configure("parallel_modes", enabled=True)
+        sid = await session(engine, "Try both.", approval_mode="full_auto")
+        run = await engine.serve_one()
+        assert run.status == "completed", run.error
+        [active] = engine.sessions.get(sid).modes.modes
+        assert active.mode_id == "alpha"
+        harness_notes = [
+            m.text for m in engine.sessions.query.list_messages(sid).messages if m.role == "harness"
+        ]
+        assert any("ToolModeChangeRejected" in note for note in harness_notes)

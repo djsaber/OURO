@@ -344,3 +344,14 @@ async def test_escape_returns_from_composer_to_reply_options(window_client, tmp_
         await _wait_until(
             lambda: composer.has_focus and not composer.disabled, pilot, description="new reply"
         )
+        if not review:
+            panel.focus()
+            await pilot.pause()
+            await pilot.press("1")
+            assert panel.awaiting_freeform and not panel.disabled
+            await pilot.press("escape")
+            await _wait_until(
+                lambda: panel.has_focus and composer.disabled and not panel.awaiting_freeform,
+                pilot,
+                description="panel escape back",
+            )
